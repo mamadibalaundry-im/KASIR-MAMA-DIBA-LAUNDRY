@@ -37,12 +37,16 @@ jobs:
 
       - name: Prepare debug keystore
         run: |
-          if [ ! -s debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              if ! tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
-                rm -f debug.keystore
-                echo "Warning: Could not decode debug.keystore.base64, generating a fallback debug keystore."
-              fi
+          if [ ! -s debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            if ! tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+              rm -f debug.keystore
+              echo "Warning: Could not decode debug.keystore.base64."
+            fi
+          fi
+          if [ -s debug.keystore ]; then
+            if ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+              echo "Warning: Existing debug.keystore is invalid or mismatched, regenerating fallback."
+              rm -f debug.keystore
             fi
           fi
           if [ ! -s debug.keystore ]; then
@@ -53,7 +57,21 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --no-parallel --max-workers=2 -Dorg.gradle.jvmargs="-Xmx3584m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/build.log
+          BUILD_EXIT=${PIPESTATUS[0]}
+          set -e
+          if [ "$BUILD_EXIT" -ne 0 ]; then
+            echo ""
+            echo "================ RINGKASAN ERROR ================"
+            set +e
+            grep -n -C 1 -E "^FAILURE:|^\* What went wrong:|^> |^e: |Execution failed|Caused by:|OutOfMemoryError|Could not|not found|ERROR:" /tmp/build.log | tail -n 35
+            echo "--- 15 BARIS TERAKHIR ---"
+            tail -n 15 /tmp/build.log
+            echo "================================================="
+            exit "$BUILD_EXIT"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
