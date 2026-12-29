@@ -56,6 +56,49 @@ jobs:
             keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Prepare google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ ! -s app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Loaded app/google-services.json from GitHub Secret."
+          fi
+          if [ ! -s app/google-services.json ]; then
+            echo "=== PENYEBAB ERROR ==="
+            echo "File app/google-services.json tidak ada di GitHub!"
+            echo "Tambahkan Secret bernama GOOGLE_SERVICES_JSON di GitHub Settings -> Secrets and variables -> Actions."
+            echo "Isinya salin dari file app/google-services.json di AI Studio."
+            echo "======================"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import json, sys
+          try:
+              data = json.load(open("app/google-services.json"))
+              clients = data.get("client", [])
+              pkg_ok = any(
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.aistudio.mamadibalaundry.kxrqzm"
+                  for c in clients
+              )
+              web_ok = any(
+                  oc.get("client_type") == 3
+                  for c in clients
+                  for oc in c.get("oauth_client", [])
+              )
+              print(f"google-services.json found: package_match={pkg_ok}, web_oauth_client={web_ok}")
+              if not (pkg_ok and web_ok):
+                  print("=== PENYEBAB ERROR ===")
+                  print("Isi app/google-services.json tidak cocok atau belum punya OAuth client web (default_web_client_id).")
+                  print("======================")
+                  sys.exit(1)
+          except Exception as e:
+              print("=== PENYEBAB ERROR ===")
+              print(f"Format app/google-services.json tidak valid: {type(e).__name__}")
+              print("======================")
+              sys.exit(1)
+          PY
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
