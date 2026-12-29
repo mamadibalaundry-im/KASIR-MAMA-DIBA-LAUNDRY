@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.People
@@ -93,6 +94,7 @@ fun CustomersScreen(
     customers: List<Customer>,
     transactions: List<LaundryTransaction>,
     onSaveCustomer: (name: String, whatsapp: String, address: String, existing: Customer?, onDone: () -> Unit) -> Unit,
+    onDeleteCustomer: (customer: Customer, onDone: () -> Unit) -> Unit,
     onOpenTransaction: (LaundryTransaction) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -106,6 +108,7 @@ fun CustomersScreen(
 
     // Confirmation & Success dialogs matching reference Images 1 & 10
     var pendingEditPayload by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var pendingDeleteCustomer by remember { mutableStateOf<Customer?>(null) }
     var showSuccessDialog by remember { mutableStateOf(false) }
 
     val summaries = remember(customers, transactions) {
@@ -138,11 +141,90 @@ fun CustomersScreen(
                     showFormDialog = false
                 }
             },
+            onDelete = {
+                val target = editingCustomer
+                showFormDialog = false
+                editingCustomer = null
+                if (target != null) {
+                    pendingDeleteCustomer = target
+                }
+            },
             onDismiss = {
                 showFormDialog = false
                 editingCustomer = null
             },
         )
+    }
+
+    // Confirmation Delete Customer Popup
+    pendingDeleteCustomer?.let { target ->
+        Dialog(onDismissRequest = { pendingDeleteCustomer = null }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = PureWhite,
+                shadowElevation = 8.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(PayUnpaidBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = PayUnpaid, modifier = Modifier.size(28.dp))
+                    }
+                    Text(
+                        text = "Hapus pelanggan ini?",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NavyDeep,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = "Data \"${target.name}\" akan dihapus dari daftar pelanggan. Riwayat transaksi lama tetap aman tersimpan.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateMuted,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            color = Color(0xFFF1F5F9),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { pendingDeleteCustomer = null },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("BATAL", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = SlateMuted)
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                pendingDeleteCustomer = null
+                                onDeleteCustomer(target) {}
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PayUnpaid),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("cust_confirm_delete_button"),
+                        ) {
+                            Text("YA, HAPUS", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // 5. Confirmation Edit Customer Popup
@@ -466,6 +548,7 @@ fun CustomersScreen(
 private fun CustomerFormPopup(
     existing: Customer?,
     onSubmit: (name: String, whatsapp: String, address: String) -> Unit,
+    onDelete: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var name by remember { mutableStateOf(existing?.name ?: "") }
@@ -475,13 +558,15 @@ private fun CustomerFormPopup(
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            modifier = Modifier.fillMaxWidth(0.92f),
+            modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 720.dp),
             shape = RoundedCornerShape(24.dp),
             color = PureWhite,
             shadowElevation = 8.dp,
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -581,6 +666,23 @@ private fun CustomerFormPopup(
                         ) {
                             Text("SIMPAN", fontWeight = FontWeight.Bold)
                         }
+                    }
+                    OutlinedButton(
+                        onClick = onDelete,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, PayUnpaid.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = PayUnpaidBg.copy(alpha = 0.55f),
+                            contentColor = PayUnpaid,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("cust_form_delete_button"),
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("HAPUS PELANGGAN", fontWeight = FontWeight.Bold)
                     }
                 }
             }

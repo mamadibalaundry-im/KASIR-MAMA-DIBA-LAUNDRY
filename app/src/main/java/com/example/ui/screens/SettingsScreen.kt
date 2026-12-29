@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,6 +9,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -33,11 +36,15 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Receipt
@@ -93,15 +100,22 @@ import com.example.ui.components.EasterEggQuoteBanner
 import com.example.ui.theme.IceBorder
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.PayTunai
+import com.example.ui.theme.PayTunaiBg
 import com.example.ui.theme.PayUnpaid
 import com.example.ui.theme.PureWhite
+import com.example.ui.theme.ReminderToday
+import com.example.ui.theme.ReminderTodayBg
 import com.example.ui.theme.SkyLight
 import com.example.ui.theme.SkyMist
 import com.example.ui.theme.SkyPrimary
 import com.example.ui.theme.SlateMuted
+import com.example.util.BackupStatusSnapshot
+import com.example.util.GoogleSheetsApiUtil
 import com.example.util.PinLockUtil
 import com.example.util.ReceiptAndExportUtil
 import com.example.util.SoundEffectUtil
+import com.google.android.gms.auth.api.identity.Identity
 
 @Composable
 fun SettingsScreen(
@@ -125,6 +139,19 @@ fun SettingsScreen(
     onImportCustomersFromSheet: (String) -> Unit,
     onImportServicesFromSheet: (String) -> Unit,
     isSyncingSheet: Boolean,
+    sheetsConnected: Boolean = false,
+    isSyncingSheets: Boolean = false,
+    sheetsStatusMessage: String? = null,
+    onSheetsTokenReady: (token: String, triggerBackup: Boolean) -> Unit = { _, _ -> },
+    onSheetsAuthError: (String) -> Unit = {},
+    onCreateMasterSheet: (token: String) -> Unit = {},
+    onPushAllToSheet: (url: String) -> Unit = {},
+    onPullAllFromSheet: (url: String) -> Unit = {},
+    backupStatus: BackupStatusSnapshot = BackupStatusSnapshot(),
+    onToggleAutoArchive90: (Boolean) -> Unit = {},
+    onToggleDailyDriveBackup: (Boolean) -> Unit = {},
+    onUploadBackupToDrive: (token: String) -> Unit = {},
+    onArchiveOldRecords: (token: String) -> Unit = {},
     onBackupExported: () -> Unit,
     onRestoreBackupJson: (String) -> Unit,
     soundEffectsEnabled: Boolean = true,
@@ -156,6 +183,84 @@ fun SettingsScreen(
     var pinEnabled by remember { mutableStateOf(PinLockUtil.isPinEnabled(context)) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var isChangingPin by remember { mutableStateOf(false) }
+
+    // Pending Google Sheets OAuth action across resolution intent
+    var pendingSheetsAction by remember { mutableStateOf<String?>(null) }
+
+    var showArchiveConfirmDialog by remember { mutableStateOf(false) }
+
+    fun dispatchSheetsAction(action: String, token: String) {
+        when (action) {
+            "CONNECT" -> onSheetsTokenReady(token, sheetUrl.isNotBlank())
+            "CREATE_MASTER" -> onCreateMasterSheet(token)
+            "PUSH" -> {
+                onSheetsTokenReady(token, false)
+                onPushAllToSheet(sheetUrl)
+            }
+            "PULL" -> {
+                onSheetsTokenReady(token, false)
+                onPullAllFromSheet(sheetUrl)
+            }
+            "DRIVE_BACKUP" -> {
+                onSheetsTokenReady(token, false)
+                onUploadBackupToDrive(token)
+            }
+            "ARCHIVE_90" -> {
+                onSheetsTokenReady(token, false)
+                onArchiveOldRecords(token)
+            }
+        }
+    }
+
+    val sheetsAuthLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val action = pendingSheetsAction
+        pendingSheetsAction = null
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            try {
+                val authResult = Identity.getAuthorizationClient(context)
+                    .getAuthorizationResultFromIntent(result.data)
+                val token = authResult.accessToken
+                if (!token.isNullOrBlank() && action != null) {
+                    dispatchSheetsAction(action, token)
+                } else {
+                    onSheetsAuthError("Izin Google Sheets tidak mengembalikan token akses.")
+                }
+            } catch (e: Exception) {
+                onSheetsAuthError(e.localizedMessage ?: "Gagal memproses izin Google Sheets.")
+            }
+        } else {
+            onSheetsAuthError("Izin Google Sheets dibatalkan.")
+        }
+    }
+
+    fun startSheetsAction(action: String) {
+        if ((action == "PUSH" || action == "PULL" || action == "ARCHIVE_90") && sheetUrl.trim().isBlank()) {
+            Toast.makeText(context, "Isi link Google Sheets atau buat Sheet Master baru dulu.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingSheetsAction = action
+        GoogleSheetsApiUtil.requestAuthorization(
+            context = context,
+            onTokenReady = { token ->
+                pendingSheetsAction = null
+                dispatchSheetsAction(action, token)
+            },
+            onNeedResolution = { pendingIntent ->
+                try {
+                    sheetsAuthLauncher.launch(IntentSenderRequest.Builder(pendingIntent).build())
+                } catch (e: Exception) {
+                    pendingSheetsAction = null
+                    onSheetsAuthError(e.localizedMessage ?: "Gagal membuka layar izin Google Sheets.")
+                }
+            },
+            onError = { msg ->
+                pendingSheetsAction = null
+                onSheetsAuthError(msg)
+            },
+        )
+    }
 
     // Notification permission launcher (Android 13+)
     val notifPermissionLauncher = rememberLauncherForActivityResult(
@@ -220,6 +325,61 @@ fun SettingsScreen(
                 Toast.makeText(context, "PIN kasir berhasil disimpan!", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showPinSetupDialog = false },
+        )
+    }
+
+    val cutoffDate90 = remember { BusinessRules.addDaysToDate(BusinessRules.todayDateStr(), -90) }
+    val eligibleArchiveTxCount = remember(transactions, cutoffDate90) {
+        transactions.count {
+            it.completed && it.paymentStatus == "LUNAS" && it.transactionDate.isNotBlank() && it.transactionDate < cutoffDate90
+        }
+    }
+    val eligibleArchiveExpCount = remember(expenses, cutoffDate90) {
+        expenses.count { it.date.isNotBlank() && it.date < cutoffDate90 }
+    }
+    val oldestFirebaseDate = remember(transactions, expenses) {
+        val dates = transactions.map { it.transactionDate } + expenses.map { it.date }
+        dates.filter { it.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) }.minOrNull()
+    }
+    val nextCleanupDate = remember(oldestFirebaseDate) {
+        oldestFirebaseDate?.let { BusinessRules.addDaysToDate(it, 90) }
+    }
+
+    if (showArchiveConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showArchiveConfirmDialog = false },
+            title = { Text("Arsipkan & Bersihkan Data > 90 Hari?") },
+            text = {
+                Text(
+                    "Sebelum menghapus, aplikasi akan menjalankan Backup Gabung ke Google Sheets terlebih dahulu.\n\n" +
+                        "Jika backup Google Sheets SUKSES:\n" +
+                        "• $eligibleArchiveTxCount transaksi (selesai & lunas)\n" +
+                        "• $eligibleArchiveExpCount pengeluaran\n" +
+                        "sebelum tanggal ${BusinessRules.formatReadableDate(cutoffDate90)} akan dibersihkan dari Firebase.\n\n" +
+                        "Data pelanggan, layanan, pesanan aktif/belum lunas, serta seluruh arsip di Google Sheets TETAP AMAN.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showArchiveConfirmDialog = false
+                        startSheetsAction("ARCHIVE_90")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ReminderToday),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_archive_90_button"),
+                ) {
+                    Text("Backup & Bersihkan")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showArchiveConfirmDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Batal")
+                }
+            },
         )
     }
 
@@ -443,9 +603,140 @@ fun SettingsScreen(
 
         // Link Google Sheets Master
         item {
-            SettingsCard(title = "Link Google Sheets Master", icon = Icons.Filled.Link) {
+            SettingsCard(title = "Sinkron Google Sheets 2 Arah", icon = Icons.Filled.CloudSync) {
+                // Connection status badge
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (sheetsConnected) PayTunaiBg else SkyMist,
+                    border = BorderStroke(1.dp, if (sheetsConnected) PayTunai.copy(alpha = 0.35f) else IceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(if (sheetsConnected) PayTunai else SlateMuted)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (sheetsConnected) {
+                                        "Sinkron & Backup Otomatis"
+                                    } else if (backupStatus.sheetsNeedsConsent) {
+                                        "Perlu Izin Google 1×"
+                                    } else {
+                                        "Belum terhubung"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (sheetsConnected) PayTunai else NavyDeep,
+                                )
+                                AutoStatusPill(
+                                    text = if (sheetsConnected) "OTOMATIS AKTIF" else "IZIN 1×",
+                                    active = sheetsConnected,
+                                )
+                            }
+                            val subtitle = sheetsStatusMessage?.takeIf { it.isNotBlank() }
+                                ?: if (sheetsConnected) {
+                                    "Cukup 1× izin di awal. Semua perubahan transaksi, pelanggan, layanan & pengeluaran langsung sinkron otomatis tanpa diklik."
+                                } else {
+                                    "Ketuk Hubungkan 1 kali saja di awal. Setelah itu Google Sheets, Drive harian & arsip 90 hari berjalan otomatis."
+                                }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlateMuted,
+                            )
+                        }
+                        if (sheetsConnected) {
+                            Icon(
+                                Icons.Filled.CheckCircle,
+                                contentDescription = "Terhubung",
+                                tint = PayTunai,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                // 2x2 live sync buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { startSheetsAction("CONNECT") },
+                        enabled = !isSyncingSheets,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (sheetsConnected) PayTunai else SkyPrimary,
+                            contentColor = PureWhite,
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("connect_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isSyncingSheets) "Proses..." else if (sheetsConnected) "Izin Aktif (Ulang)" else "Hubungkan 1×",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { startSheetsAction("CREATE_MASTER") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("create_master_sheet_button"),
+                    ) {
+                        Icon(Icons.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Buat Sheet Master",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { startSheetsAction("PUSH") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("push_all_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isSyncingSheets) "Sync..." else "Sinkron Manual",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { startSheetsAction("PULL") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pull_all_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (isSyncingSheets) "Sync..." else "Tarik Data Lama",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = IceBorder)
                 Text(
-                    text = "Tautkan spreadsheet master (Pelanggan, Layanan, Transaksi, Detail_Transaksi, Pengeluaran, PETUNJUK). Atur berbagi ke 'Siapa saja yang memiliki link dapat melihat' untuk impor CSV.",
+                    text = "Tautkan URL spreadsheet master (6 tab: Pelanggan, Layanan, Transaksi, Detail_Transaksi, Pengeluaran, PETUNJUK) atau ketuk 'Buat Sheet Master' untuk membuat otomatis.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateMuted,
                 )
@@ -814,12 +1105,192 @@ fun SettingsScreen(
             }
         }
 
-        // 10. Backup & Export
+        // 10. Status Data Master & Backup (Firebase 90 Hari, Google Sheets Permanen, Google Drive 02:00 WIB)
         item {
-            SettingsCard(title = "Backup & Ekspor Data", icon = Icons.Filled.Backup) {
+            SettingsCard(title = "Status Data Master & Jadwal Backup", icon = Icons.Filled.Backup) {
+                // Firebase master status
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SkyMist,
+                    border = BorderStroke(1.dp, IceBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("status_firebase_card"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "1. Firebase Master (HP 1/2/3)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = NavyDeep,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AutoStatusPill("REAL-TIME", active = true)
+                        }
+                        Text(
+                            text = "${transactions.size} transaksi • ${expenses.size} pengeluaran • ${customers.size} pelanggan",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NavyDeep,
+                        )
+                        Text(
+                            text = if (oldestFirebaseDate != null && nextCleanupDate != null) {
+                                "Data tertua: ${BusinessRules.formatReadableDate(oldestFirebaseDate)} • Jadwal arsip +90 hari: ${BusinessRules.formatReadableDate(nextCleanupDate)}"
+                            } else {
+                                "Belum ada data transaksi/pengeluaran lama untuk diarsipkan."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted,
+                        )
+                        if (backupStatus.lastFirebaseCleanupAt.isNotBlank()) {
+                            Text(
+                                text = "Arsip terakhir (${backupStatus.lastFirebaseCleanupAt}): ${backupStatus.lastFirebaseCleanupSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PayTunai,
+                            )
+                        }
+                        SwitchSettingRow(
+                            label = "Arsip Otomatis > 90 Hari",
+                            subtitle = "Otomatis bersihkan data selesai & lunas >90 hari (1×/hari) tepat setelah backup Google Sheets sukses.",
+                            checked = backupStatus.autoArchive90Enabled,
+                            onCheckedChange = onToggleAutoArchive90,
+                            switchTestTag = "toggle_auto_archive_90",
+                        )
+                    }
+                }
+
+                // Google Sheets permanent archive status
+                val sheetsAutoActive = sheetsConnected && appSettings.googleSheetUrl.isNotBlank()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (backupStatus.lastSheetsSyncAt.isNotBlank() || sheetsAutoActive) PayTunaiBg else SkyMist,
+                    border = BorderStroke(1.dp, if (backupStatus.lastSheetsSyncAt.isNotBlank() || sheetsAutoActive) PayTunai.copy(alpha = 0.3f) else IceBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("status_sheets_archive_card"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "2. Google Sheets (Arsip Permanen)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (sheetsAutoActive) PayTunai else NavyDeep,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AutoStatusPill(
+                                text = if (sheetsAutoActive) "OTOMATIS AKTIF" else "IZIN 1×",
+                                active = sheetsAutoActive,
+                            )
+                        }
+                        Text(
+                            text = if (backupStatus.lastSheetsSyncAt.isNotBlank()) {
+                                "Sinkron terakhir: ${backupStatus.lastSheetsSyncAt}"
+                            } else {
+                                "Belum pernah disinkronkan ke Google Sheets."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NavyDeep,
+                        )
+                        Text(
+                            text = "${backupStatus.lastSheetsStatus}" +
+                                if (backupStatus.lastSheetsRowSummary.isNotBlank()) " • ${backupStatus.lastSheetsRowSummary}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted,
+                        )
+                        Text(
+                            text = "Berjalan otomatis setiap ada perubahan data. Mode gabung per ID menjaga data >90 hari tetap tersimpan permanen.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NavyDeep,
+                        )
+                    }
+                }
+
+                // Google Drive daily 02:00 WIB status
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ReminderTodayBg,
+                    border = BorderStroke(1.dp, ReminderToday.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth().testTag("status_drive_daily_card"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "3. Google Drive Harian (02:00 WIB)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = ReminderToday,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AutoStatusPill(
+                                text = if (backupStatus.dailyDriveBackupEnabled) "OTOMATIS AKTIF" else "NONAKTIF",
+                                active = backupStatus.dailyDriveBackupEnabled && sheetsConnected,
+                            )
+                        }
+                        Text(
+                            text = if (backupStatus.lastDriveBackupAt.isNotBlank()) {
+                                "Backup Drive terakhir: ${backupStatus.lastDriveBackupAt}"
+                            } else {
+                                "Belum pernah backup JSON ke Google Drive."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NavyDeep,
+                        )
+                        Text(
+                            text = backupStatus.lastDriveBackupStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted,
+                        )
+                        SwitchSettingRow(
+                            label = "Backup Otomatis Harian (02:00 WIB)",
+                            subtitle = "Otomatis unggah file JSON ke Drive tiap pukul 02:00 WIB + otomatis susul saat aplikasi dibuka bila HP membatasi alarm malam.",
+                            checked = backupStatus.dailyDriveBackupEnabled,
+                            onCheckedChange = onToggleDailyDriveBackup,
+                            switchTestTag = "toggle_daily_drive_backup",
+                        )
+                        OutlinedButton(
+                            onClick = { startSheetsAction("DRIVE_BACKUP") },
+                            enabled = !isSyncingSheets,
+                            border = BorderStroke(1.dp, ReminderToday),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup_drive_now_button"),
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = ReminderToday, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (isSyncingSheets) "Mengunggah..." else "Backup Manual ke Drive",
+                                color = ReminderToday,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                // 90-day archive cleanup manual fallback button
+                OutlinedButton(
+                    onClick = { showArchiveConfirmDialog = true },
+                    enabled = !isSyncingSheets,
+                    border = BorderStroke(1.dp, ReminderToday),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("archive_90_days_button"),
+                ) {
+                    Text(
+                        text = "Arsip Manual > 90 Hari ($eligibleArchiveTxCount Tx, $eligibleArchiveExpCount Pengeluaran)",
+                        color = ReminderToday,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+
+                HorizontalDivider(color = IceBorder)
+
                 if (appSettings.lastBackupAt.isNotBlank()) {
                     Text(
-                        text = "Backup terakhir: ${appSettings.lastBackupAt}",
+                        text = "Export / Backup terakhir: ${appSettings.lastBackupAt}",
                         style = MaterialTheme.typography.bodySmall,
                         color = SlateMuted,
                     )
@@ -912,17 +1383,39 @@ private fun SettingsCard(
 }
 
 @Composable
+private fun AutoStatusPill(
+    text: String,
+    active: Boolean,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) PayTunaiBg else ReminderTodayBg,
+        border = BorderStroke(1.dp, if (active) PayTunai.copy(alpha = 0.45f) else ReminderToday.copy(alpha = 0.45f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = if (active) PayTunai else ReminderToday,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
 private fun SwitchSettingRow(
     label: String,
     subtitle: String,
     checked: Boolean,
+    switchTestTag: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable { onCheckedChange(!checked) },
+            .clickable { onCheckedChange(!checked) }
+            .let { if (switchTestTag != null) it.testTag(switchTestTag) else it },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

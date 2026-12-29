@@ -61,15 +61,21 @@ class BusinessRulesTest {
     }
 
     @Test
-    fun categorizeReminders_usesTransactionAndDeliveryDateOnly() {
+    fun categorizeReminders_usesElapsedHoursAndHidesCompleted() {
         val today = "2026-12-28"
-        val tLate = LaundryTransaction(transactionId = "1", transactionDate = "2026-12-25", deliveryDate = "2026-12-27")
-        val tToday = LaundryTransaction(transactionId = "2", transactionDate = "2026-12-26", deliveryDate = "2026-12-28")
-        val tProcess = LaundryTransaction(transactionId = "3", transactionDate = "2026-12-27", deliveryDate = "2026-12-30")
-        val tNew = LaundryTransaction(transactionId = "4", transactionDate = "2026-12-28", deliveryDate = "2026-12-30")
-        val tDone = LaundryTransaction(transactionId = "5", transactionDate = "2026-12-25", deliveryDate = "2026-12-27", completed = true)
+        val now = BusinessRules.parseOrderDateTimeMillis(today, "12:00")
+        val tLate = LaundryTransaction(transactionId = "1", transactionDate = "2026-12-25", transactionTime = "10:00", deliveryDate = "2026-12-27") // +72h = 2026-12-28 10:00 -> TERLAMBAT
+        val tToday = LaundryTransaction(transactionId = "2", transactionDate = "2026-12-25", transactionTime = "19:00", deliveryDate = "2026-12-28") // +72h = 2026-12-28 19:00 -> HARI_INI_KIRIM
+        val tProcess = LaundryTransaction(transactionId = "3", transactionDate = "2026-12-27", transactionTime = "10:00", deliveryDate = "2026-12-30") // +72h = 2026-12-30 10:00 -> HARUS_DIPROSES
+        val tNew = LaundryTransaction(transactionId = "4", transactionDate = "2026-12-28", transactionTime = "10:00", deliveryDate = "2026-12-31") // today, not started -> BARU_MASUK
+        val tDone = LaundryTransaction(transactionId = "5", transactionDate = "2026-12-25", transactionTime = "08:00", deliveryDate = "2026-12-27", completed = true)
 
-        val result = BusinessRules.categorizeReminders(listOf(tLate, tToday, tProcess, tNew, tDone), today)
+        val result = BusinessRules.categorizeReminders(
+            transactions = listOf(tLate, tToday, tProcess, tNew, tDone),
+            detailsByTx = emptyMap(),
+            today = today,
+            nowMillis = now,
+        )
         assertEquals(listOf("1"), result[ReminderCategory.TERLAMBAT]?.map { it.transactionId })
         assertEquals(listOf("2"), result[ReminderCategory.HARI_INI_KIRIM]?.map { it.transactionId })
         assertEquals(listOf("3"), result[ReminderCategory.HARUS_DIPROSES]?.map { it.transactionId })
@@ -178,7 +184,7 @@ class BusinessRulesTest {
             seenCategories.add(msg.category)
         }
         assertEquals(EasterEggCatalog.TOTAL_MESSAGES, seenTexts.size)
-        assertEquals(4, seenCategories.size)
+        assertEquals(EasterEggCatalog.Category.entries.size, seenCategories.size)
     }
 
     @Test
@@ -304,7 +310,7 @@ class BusinessRulesTest {
         )
 
         val readyMsg = BusinessRules.buildReadyForPickupWaMessage(identity, tx)
-        assertTrue(readyMsg.contains("SELESAI"))
+        assertTrue(readyMsg.contains("selesai", ignoreCase = true))
         assertTrue(readyMsg.contains("12 potong"))
         assertTrue(readyMsg.contains("Rp 20.000"))
 

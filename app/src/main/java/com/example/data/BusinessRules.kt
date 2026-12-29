@@ -12,6 +12,37 @@ import kotlin.math.abs
 object BusinessRules {
     val WIB_TIME_ZONE: TimeZone = TimeZone.getTimeZone("Asia/Jakarta")
     private val ID_LOCALE = Locale.forLanguageTag("id-ID")
+    const val REGULER_MAX_HOURS = 72
+    const val EXPRESS_MAX_HOURS = 24
+    private const val HOUR_MILLIS = 3_600_000L
+    private const val MINUTE_MILLIS = 60_000L
+    private const val PROCESSING_MARKER = "[MULAI PROSES]"
+    private val INTERNAL_TAG_REGEX = Regex("\\s*\\[(?:SUDAH DIAMBIL|SUDAH DIANTAR|MULAI PROSES)[^\\]]*\\]")
+
+    enum class ServiceSpeed(val label: String, val shortLabel: String, val maxHours: Int) {
+        REGULER("Reguler", "REG 72j", REGULER_MAX_HOURS),
+        EXPRESS("Express", "EXP 24j", EXPRESS_MAX_HOURS),
+    }
+
+    enum class HandoverMethod(val label: String, val tagPrefix: String) {
+        DIAMBIL("SUDAH DIAMBIL", "SUDAH DIAMBIL"),
+        DIANTAR("SUDAH DIANTAR", "SUDAH DIANTAR"),
+    }
+
+    data class DueDateInfo(
+        val speed: ServiceSpeed,
+        val maxHours: Int,
+        val enteredMillis: Long,
+        val enteredDateStr: String,
+        val enteredTimeStr: String,
+        val dueMillis: Long,
+        val dueDateStr: String,
+        val dueTimeStr: String,
+        val isOverdue: Boolean,
+        val isDueToday: Boolean,
+        val diffMinutes: Long,
+        val remainingLabel: String,
+    )
 
     /**
      * Pembulatan ke ribuan:
@@ -237,33 +268,154 @@ object BusinessRules {
             .sumOf { it.quantity }
     }
 
+    fun isExpressOrder(tx: LaundryTransaction, details: List<TransactionDetail>): Boolean {
+        if (tx.expressFee > 0L) return true
+        return details.any { it.serviceName.contains("express", ignoreCase = true) }
+    }
+
+    fun parseOrderDateTimeMillis(dateStr: String, timeStr: String): Long {
+        val safeDate = if (dateStr.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) dateStr else todayDateStr()
+        val safeTime = Regex("^(\\d{1,2}):(\\d{2})").find(timeStr.trim())?.let {
+            "${it.groupValues[1].padStart(2, '0')}:${it.groupValues[2]}"
+        } ?: "09:00"
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+            timeZone = WIB_TIME_ZONE
+            isLenient = false
+        }
+        return try {
+            fmt.parse("$safeDate $safeTime")?.time ?: System.currentTimeMillis()
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+    }
+
+    fun formatDateTimeWib(dateStr: String, timeStr: String): String {
+        val readableDate = formatReadableDate(dateStr)
+        val cleanTime = timeStr.trim().ifBlank { "09:00" }
+        return "$readableDate, $cleanTime WIB"
+    }
+
+    fun calculateDueDateInfo(
+        tx: LaundryTransaction,
+        details: List<TransactionDetail>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): DueDateInfo {
+        val isExpress = isExpressOrder(tx, details)
+        val speed = if (isExpress) ServiceSpeed.EXPRESS else ServiceSpeed.REGULER
+        val enteredDate = tx.transactionDate.ifBlank { todayDateStr(Date(nowMillis)) }
+        val enteredTime = tx.transactionTime.ifBlank { "09:00" }
+        val enteredMillis = parseOrderDateTimeMillis(enteredDate, enteredTime)
+        val dueMillis = enteredMillis + (speed.maxHours * HOUR_MILLIS)
+
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = WIB_TIME_ZONE }
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = WIB_TIME_ZONE }
+        val dueDate = Date(dueMillis)
+        val dueDateStr = dateFmt.format(dueDate)
+        val dueTimeStr = timeFmt.format(dueDate)
+        val todayStr = dateFmt.format(Date(nowMillis))
+
+        val isOverdue = nowMillis > dueMillis
+        val isDueToday = !isOverdue && dueDateStr == todayStr
+        val rawDiffMinutes = (dueMillis - nowMillis) / MINUTE_MILLIS
+        val absMinutes = abs(rawDiffMinutes)
+        val remainingLabel = if (isOverdue) {
+            "Terlambat ${formatDurationMinutes(absMinutes.coerceAtLeast(1L))}"
+        } else {
+            "Sisa ${formatDurationMinutes(absMinutes)}"
+        }
+
+        return DueDateInfo(
+            speed = speed,
+            maxHours = speed.maxHours,
+            enteredMillis = enteredMillis,
+            enteredDateStr = enteredDate,
+            enteredTimeStr = enteredTime,
+            dueMillis = dueMillis,
+            dueDateStr = dueDateStr,
+            dueTimeStr = dueTimeStr,
+            isOverdue = isOverdue,
+            isDueToday = isDueToday,
+            diffMinutes = rawDiffMinutes,
+            remainingLabel = remainingLabel,
+        )
+    }
+
+    private fun formatDurationMinutes(totalMinutes: Long): String {
+        val days = totalMinutes / (24L * 60L)
+        val hours = (totalMinutes % (24L * 60L)) / 60L
+        val mins = totalMinutes % 60L
+        return when {
+            days > 0L && hours > 0L -> "$days hari $hours jam"
+            days > 0L -> "$days hari"
+            hours > 0L && mins > 0L -> "$hours jam $mins menit"
+            hours > 0L -> "$hours jam"
+            else -> "$mins menit"
+        }
+    }
+
+    fun isOrderProcessingStarted(tx: LaundryTransaction, today: String = todayDateStr()): Boolean {
+        if (tx.notes.contains(PROCESSING_MARKER, ignoreCase = true)) return true
+        return tx.transactionDate.isNotBlank() && tx.transactionDate < today
+    }
+
+    fun appendProcessingMarker(existingNotes: String): String {
+        val cleaned = existingNotes.trim()
+        if (cleaned.contains(PROCESSING_MARKER, ignoreCase = true)) return cleaned.take(400)
+        return listOf(cleaned, PROCESSING_MARKER).filter { it.isNotBlank() }.joinToString(" ").take(400)
+    }
+
+    fun extractHandoverTag(notes: String): String? {
+        val match = Regex("\\[((?:SUDAH DIAMBIL|SUDAH DIANTAR)[^\\]]*)\\]").find(notes)
+        return match?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    fun appendHandoverNote(
+        existingNotes: String,
+        method: HandoverMethod,
+        now: Date = Date(),
+    ): String {
+        val cleaned = cleanDisplayNotes(existingNotes)
+        val stamp = SimpleDateFormat("dd/MM HH:mm", ID_LOCALE).apply { timeZone = WIB_TIME_ZONE }.format(now)
+        val tag = "[${method.tagPrefix} • $stamp]"
+        val maxBase = (400 - tag.length - 1).coerceAtLeast(0)
+        return if (cleaned.isBlank()) tag else "${cleaned.take(maxBase)} $tag"
+    }
+
+    fun cleanDisplayNotes(notes: String): String =
+        notes.replace(INTERNAL_TAG_REGEX, "").trim()
+
     /**
-     * Categorize active reminders strictly using transactionDate and deliveryDate.
-     * Completed orders are hidden from active reminders while remaining in Riwayat & Laporan.
+     * Categorize active reminders using exact elapsed-hours due date (Asia/Jakarta):
+     * - Reguler: +72 hours from transactionDate + transactionTime
+     * - Express: +24 hours from transactionDate + transactionTime
+     * Handed-over (completed) orders are excluded from active reminders.
      */
     fun categorizeReminders(
         transactions: List<LaundryTransaction>,
+        detailsByTx: Map<String, List<TransactionDetail>> = emptyMap(),
         today: String = todayDateStr(),
+        nowMillis: Long = System.currentTimeMillis(),
     ): Map<ReminderCategory, List<LaundryTransaction>> {
-        val late = mutableListOf<LaundryTransaction>()
-        val dueToday = mutableListOf<LaundryTransaction>()
-        val toProcess = mutableListOf<LaundryTransaction>()
-        val newOrders = mutableListOf<LaundryTransaction>()
+        val late = mutableListOf<Pair<LaundryTransaction, DueDateInfo>>()
+        val dueToday = mutableListOf<Pair<LaundryTransaction, DueDateInfo>>()
+        val toProcess = mutableListOf<Pair<LaundryTransaction, DueDateInfo>>()
+        val newOrders = mutableListOf<Pair<LaundryTransaction, DueDateInfo>>()
 
         transactions.filter { !it.completed }.forEach { tx ->
+            val info = calculateDueDateInfo(tx, detailsByTx[tx.transactionId].orEmpty(), nowMillis)
             when {
-                tx.deliveryDate.isNotBlank() && tx.deliveryDate < today -> late.add(tx)
-                tx.deliveryDate == today -> dueToday.add(tx)
-                tx.transactionDate == today -> newOrders.add(tx)
-                tx.deliveryDate > today -> toProcess.add(tx)
+                info.isOverdue -> late.add(tx to info)
+                info.isDueToday -> dueToday.add(tx to info)
+                tx.transactionDate == today && !isOrderProcessingStarted(tx, today) -> newOrders.add(tx to info)
+                else -> toProcess.add(tx to info)
             }
         }
 
         return mapOf(
-            ReminderCategory.TERLAMBAT to late.sortedBy { it.deliveryDate },
-            ReminderCategory.HARI_INI_KIRIM to dueToday.sortedBy { it.transactionTime },
-            ReminderCategory.HARUS_DIPROSES to toProcess.sortedBy { it.deliveryDate },
-            ReminderCategory.BARU_MASUK to newOrders.sortedByDescending { it.transactionTime },
+            ReminderCategory.TERLAMBAT to late.sortedBy { it.second.dueMillis }.map { it.first },
+            ReminderCategory.HARI_INI_KIRIM to dueToday.sortedBy { it.second.dueMillis }.map { it.first },
+            ReminderCategory.HARUS_DIPROSES to toProcess.sortedBy { it.second.dueMillis }.map { it.first },
+            ReminderCategory.BARU_MASUK to newOrders.sortedByDescending { it.second.enteredMillis }.map { it.first },
         )
     }
 
@@ -324,9 +476,11 @@ object BusinessRules {
         sb.appendLine(identity.address)
         sb.appendLine("WA: ${identity.whatsapp} | Jam: ${identity.operatingHours}")
         sb.appendLine("--------------------------------")
+        val dueInfo = calculateDueDateInfo(tx, details)
         sb.appendLine("No. Order : *${tx.orderNumber}*")
-        sb.appendLine("Tanggal   : ${formatReadableDate(tx.transactionDate)} ${tx.transactionTime} WIB")
-        sb.appendLine("Target    : ${formatReadableDate(tx.deliveryDate)}")
+        sb.appendLine("Masuk     : ${formatReadableDate(tx.transactionDate)} ${tx.transactionTime} WIB")
+        sb.appendLine("Layanan   : ${dueInfo.speed.label} (maks. ${dueInfo.maxHours} jam)")
+        sb.appendLine("JatuhTempo: ${formatReadableDate(dueInfo.dueDateStr)} ${dueInfo.dueTimeStr} WIB")
         sb.appendLine("Pelanggan : ${tx.customerName}")
         if (tx.customerWhatsapp.isNotBlank()) {
             sb.appendLine("WhatsApp  : ${tx.customerWhatsapp}")
@@ -334,8 +488,9 @@ object BusinessRules {
         if (tx.pieceCount > 0L) {
             sb.appendLine("Jumlah    : ${tx.pieceCount} potong")
         }
-        if (tx.notes.isNotBlank()) {
-            sb.appendLine("Catatan   : ${tx.notes}")
+        val cleanNotes = cleanDisplayNotes(tx.notes)
+        if (cleanNotes.isNotBlank()) {
+            sb.appendLine("Catatan   : $cleanNotes")
         }
         sb.appendLine("--------------------------------")
         details.forEach { d ->
@@ -382,19 +537,43 @@ object BusinessRules {
     fun buildReadyForPickupWaMessage(identity: BusinessIdentity, tx: LaundryTransaction): String {
         val remaining = (tx.total - tx.amountPaid).coerceAtLeast(0L)
         val payLine = if (tx.paymentStatus == PaymentStatus.LUNAS.key || remaining <= 0L) {
-            "Status pembayaran: *LUNAS*."
+            "Status pembayaran: *LUNAS*"
         } else {
-            "Sisa tagihan: *${formatRupiah(remaining)}*."
+            "Sisa pembayaran: *${formatRupiah(remaining)}*"
         }
         return buildString {
             appendLine("Halo Kak *${tx.customerName}*,")
             appendLine()
-            appendLine("Cucian Kakak di *${identity.name}* dengan nomor order *${tx.orderNumber}* sudah *SELESAI* — wangi, rapi, dan siap diambil/diantar.")
+            appendLine("Kabar baik dari *${identity.name}*. Cucian Kakak dengan nomor order *${tx.orderNumber}* sudah *selesai* dicuci, wangi, rapi, dan *siap diambil*.")
             if (tx.pieceCount > 0L) appendLine("Jumlah: ${tx.pieceCount} potong.")
             appendLine(payLine)
             appendLine()
-            appendLine("Jam operasional: ${identity.operatingHours}")
-            append("Terima kasih sudah mempercayakan pakaian Anda kepada kami!")
+            appendLine("Kakak dapat mengambil cucian langsung di *${identity.name}*:")
+            appendLine("${identity.address}")
+            appendLine("Jam buka: ${identity.operatingHours}")
+            appendLine()
+            append("Terima kasih banyak sudah mempercayakan pakaian Kakak kepada kami.")
+        }
+    }
+
+    fun buildReadyForDeliveryWaMessage(identity: BusinessIdentity, tx: LaundryTransaction): String {
+        val remaining = (tx.total - tx.amountPaid).coerceAtLeast(0L)
+        val payLine = if (tx.paymentStatus == PaymentStatus.LUNAS.key || remaining <= 0L) {
+            "Status pembayaran: *LUNAS*"
+        } else {
+            "Sisa pembayaran: *${formatRupiah(remaining)}* (bisa dibayar saat cucian diterima)"
+        }
+        return buildString {
+            appendLine("Halo Kak *${tx.customerName}*,")
+            appendLine()
+            appendLine("Cucian Kakak di *${identity.name}* dengan nomor order *${tx.orderNumber}* sudah *selesai* dan *siap diantar* ke rumah Kakak.")
+            if (tx.pieceCount > 0L) appendLine("Jumlah: ${tx.pieceCount} potong.")
+            appendLine(payLine)
+            appendLine()
+            appendLine("Mohon info ya Kak, apakah saat ini ada orang di rumah untuk menerima cucian?")
+            appendLine("Kalau belum ada orang di rumah, kira-kira jam berapa cucian bisa kami antarkan?")
+            appendLine()
+            append("Terima kasih banyak ya Kak!")
         }
     }
 

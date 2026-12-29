@@ -129,6 +129,7 @@ fun TransactionScreen(
 
     var selectedService by remember(activeServices) { mutableStateOf(activeServices.first()) }
     var qtyInput by remember { mutableStateOf("1") }
+    var unitPriceInput by remember(selectedService) { mutableStateOf(selectedService.price.toString()) }
     val cartItems = remember { mutableStateListOf<CartLineItem>() }
 
     var deliveryDate by remember(appSettings.defaultDeliveryDays) {
@@ -178,6 +179,7 @@ fun TransactionScreen(
         addressInput = ""
         isNewCustomerExpanded = false
         qtyInput = "1"
+        unitPriceInput = selectedService.price.toString()
         cartItems.clear()
         selectedPayment = PaymentMethod.TUNAI
         notesInput = ""
@@ -560,7 +562,9 @@ fun TransactionScreen(
         // 5. DETAIL LAYANAN CARD matching reference
         item {
             val previewQty = qtyInput.toDoubleOrNull() ?: 0.0
-            val previewSub = Math.round(previewQty * selectedService.price)
+            val previewUnitPrice = (unitPriceInput.toLongOrNull() ?: 0L).coerceIn(0L, 10_000_000L)
+            val isCustomPrice = previewUnitPrice != selectedService.price
+            val previewSub = Math.round(previewQty * previewUnitPrice)
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -621,23 +625,107 @@ fun TransactionScreen(
                             }
                         }
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Harga per satuan", style = MaterialTheme.typography.labelMedium, color = SlateMuted)
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = TxReadOnlyBg,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    contentAlignment = Alignment.CenterStart,
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                ) {
-                                    Text(
-                                        text = BusinessRules.formatRupiahCompact(selectedService.price),
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = TxNavy,
-                                    )
+                                Text(
+                                    text = "Harga per satuan (Rp — bisa diedit)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = SlateMuted,
+                                )
+                                if (isCustomPrice) {
+                                    Surface(
+                                        color = Color(0xFFFEF3C7),
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Disesuaikan",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color(0xFFB45309),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
+                            }
+                            OutlinedTextField(
+                                value = unitPriceInput,
+                                onValueChange = { raw ->
+                                    unitPriceInput = raw.filter { it.isDigit() }.take(8)
+                                },
+                                prefix = { Text("Rp ", color = SlateMuted) },
+                                placeholder = { Text(selectedService.price.toString()) },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tx_unit_price_input"),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val quickAdds = listOf(5_000L to "+5rb", 10_000L to "+10rb", 20_000L to "+20rb")
+                                quickAdds.forEach { (delta, label) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = TxItemBg,
+                                        border = BorderStroke(1.dp, TxCardBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                val base = unitPriceInput.toLongOrNull() ?: selectedService.price
+                                                val next = (base + delta).coerceIn(0L, 10_000_000L)
+                                                unitPriceInput = next.toString()
+                                            }
+                                            .testTag("tx_price_add_$delta"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = TxBluePrimary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isCustomPrice) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color(0xFFF1F5F9),
+                                        border = BorderStroke(1.dp, TxCardBorder),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { unitPriceInput = selectedService.price.toString() }
+                                            .testTag("tx_price_reset_button"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                            Text(
+                                                text = "Reset",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = SlateMuted,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (isCustomPrice) {
+                                Text(
+                                    text = "Harga dasar layanan: ${BusinessRules.formatRupiahCompact(selectedService.price)} (tidak mengubah daftar harga master).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateMuted,
+                                )
                             }
                         }
 
@@ -657,18 +745,24 @@ fun TransactionScreen(
                         Button(
                             onClick = {
                                 val qty = qtyInput.toDoubleOrNull() ?: 0.0
+                                val customPrice = unitPriceInput.toLongOrNull()
                                 if (qty <= 0.0) {
                                     validationMsg = "Jumlah layanan harus lebih dari 0."
+                                    return@Button
+                                }
+                                if (customPrice == null || customPrice < 0L || customPrice > 10_000_000L) {
+                                    validationMsg = "Harga satuan tidak valid."
                                     return@Button
                                 }
                                 cartItems.add(
                                     CartLineItem(
                                         localId = UUID.randomUUID().toString(),
-                                        service = selectedService,
+                                        service = selectedService.copy(price = customPrice),
                                         quantity = qty,
                                     )
                                 )
                                 qtyInput = "1"
+                                unitPriceInput = selectedService.price.toString()
                                 validationMsg = null
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = TxBluePrimary),

@@ -30,8 +30,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -108,6 +112,8 @@ fun TransactionDetailDialog(
     onEditOrder: () -> Unit,
     onOpenStruk: () -> Unit,
     onUpdatePayment: (PaymentMethod) -> Unit = {},
+    onMarkInProgress: (LaundryTransaction) -> Unit = {},
+    onConfirmHandover: (LaundryTransaction, BusinessRules.HandoverMethod) -> Unit = { _, _ -> },
     onDeleteOrder: (LaundryTransaction) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -116,15 +122,42 @@ fun TransactionDetailDialog(
     val isPaid = transaction.paymentStatus == PaymentStatus.LUNAS.key
     val method = PaymentMethod.fromKey(transaction.paymentMethod)
     val remaining = (transaction.total - transaction.amountPaid).coerceAtLeast(0L)
+    val dueInfo = remember(transaction, details) {
+        BusinessRules.calculateDueDateInfo(transaction, details)
+    }
+    val handoverTag = remember(transaction.notes) {
+        BusinessRules.extractHandoverTag(transaction.notes)
+    }
+    val displayNotes = remember(transaction.notes) {
+        BusinessRules.cleanDisplayNotes(transaction.notes)
+    }
+    val canStartProcessing = !transaction.completed &&
+        !dueInfo.isOverdue &&
+        !dueInfo.isDueToday &&
+        transaction.transactionDate == BusinessRules.todayDateStr() &&
+        !BusinessRules.isOrderProcessingStarted(transaction)
     val receiptText = remember(identity, receiptSettings, transaction, details) {
         BusinessRules.buildReceiptText(identity, receiptSettings, transaction, details)
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showCompletionDialog by remember { mutableStateOf(false) }
     var deleteReason by remember { mutableStateOf("") }
     var showPrinterPicker by remember { mutableStateOf(false) }
     var pairedPrinters by remember { mutableStateOf<List<PairedPrinter>>(emptyList()) }
     var isPrinting by remember { mutableStateOf(false) }
+
+    if (showCompletionDialog) {
+        OrderCompletionDialog(
+            identity = identity,
+            transaction = transaction,
+            onConfirmHandover = { handoverMethod ->
+                showCompletionDialog = false
+                onConfirmHandover(transaction, handoverMethod)
+            },
+            onDismiss = { showCompletionDialog = false },
+        )
+    }
 
     fun loadPrintersAndOpen() {
         ThermalPrinterUtil.listPairedPrinters(context)
@@ -334,18 +367,79 @@ fun TransactionDetailDialog(
                     Text("Informasi Pelanggan", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = DlgNavy)
                     DetailInfoRow("Nama", transaction.customerName)
                     DetailInfoRow("Nomor WA", transaction.customerWhatsapp.ifBlank { "-" })
-                    DetailInfoRow("Target Kirim", BusinessRules.formatReadableDate(transaction.deliveryDate))
                     if (transaction.pieceCount > 0L) {
                         DetailInfoRow("Jumlah Potong", "${transaction.pieceCount} potong")
                     }
-                    if (transaction.notes.isNotBlank()) {
+
+                    // Elapsed-hours Due Date Info Card (Asia/Jakarta)
+                    val dueAccent = when {
+                        transaction.completed -> PayTunai
+                        dueInfo.isOverdue -> PayUnpaid
+                        dueInfo.isDueToday -> DlgAmber
+                        else -> DlgBlue
+                    }
+                    val dueBg = when {
+                        transaction.completed -> PayTunaiBg
+                        dueInfo.isOverdue -> PayUnpaidBg
+                        dueInfo.isDueToday -> DlgAmberBg
+                        else -> DlgBlueSoft
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = dueBg,
+                        border = BorderStroke(1.dp, dueAccent.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth().testTag("detail_due_info_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Schedule, contentDescription = null, tint = dueAccent, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Informasi Jatuh Tempo (WIB)",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = dueAccent,
+                                    )
+                                }
+                                Surface(color = PureWhite, shape = RoundedCornerShape(50.dp)) {
+                                    Text(
+                                        text = dueInfo.speed.label.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = dueAccent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            DetailInfoRow("Masuk", BusinessRules.formatDateTimeWib(dueInfo.enteredDateStr, dueInfo.enteredTimeStr))
+                            DetailInfoRow("Jenis Layanan", "${dueInfo.speed.label} (maks. ${dueInfo.maxHours} jam)")
+                            DetailInfoRow("Jatuh Tempo", BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr))
+                            DetailInfoRow(
+                                "Status Waktu",
+                                when {
+                                    transaction.completed -> handoverTag ?: "Sudah Diserahkan"
+                                    else -> dueInfo.remainingLabel
+                                },
+                            )
+                        }
+                    }
+
+                    if (displayNotes.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = DlgAmberBg,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "Catatan: ${transaction.notes}",
+                                text = "Catatan: $displayNotes",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = DlgAmber,
                                 modifier = Modifier.padding(10.dp),
@@ -461,22 +555,71 @@ fun TransactionDetailDialog(
                         }
                     }
 
+                    // Processing & Handover / Completion actions
+                    if (!transaction.completed) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (canStartProcessing) {
+                                OutlinedButton(
+                                    onClick = { onMarkInProgress(transaction) },
+                                    border = BorderStroke(1.dp, DlgBlue),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_start_process_button"),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = DlgBlue, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Mulai Proses", color = DlgBlue, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                            Button(
+                                onClick = { showCompletionDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = PayTunai),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_complete_handover_button"),
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Selesai & Serahkan", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+
                     // Quick WA actions (Toggle #2)
                     if (appSettings.enableQuickWaMessages && transaction.customerWhatsapp.isNotBlank()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (transaction.completed) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val msg = BusinessRules.buildReadyForPickupWaMessage(identity, transaction)
-                                        ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, msg)
-                                    },
-                                    border = BorderStroke(1.dp, PayTunai),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("detail_wa_ready_button"),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = PayTunai, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("WA: Cucian Siap Diambil", color = PayTunai, fontWeight = FontWeight.Bold)
+                                    OutlinedButton(
+                                        onClick = {
+                                            val msg = BusinessRules.buildReadyForPickupWaMessage(identity, transaction)
+                                            ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, msg)
+                                        },
+                                        border = BorderStroke(1.dp, PayTunai),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_wa_ready_button"),
+                                    ) {
+                                        Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = PayTunai, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("WA Siap Diambil", color = PayTunai, fontWeight = FontWeight.Bold, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val msg = BusinessRules.buildReadyForDeliveryWaMessage(identity, transaction)
+                                            ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, msg)
+                                        },
+                                        border = BorderStroke(1.dp, DlgBlue),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("detail_wa_delivery_button"),
+                                    ) {
+                                        Icon(Icons.Filled.LocalShipping, contentDescription = null, tint = DlgBlue, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("WA Siap Diantar", color = DlgBlue, fontWeight = FontWeight.Bold, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                             if (!isPaid && remaining > 0L) {
@@ -599,6 +742,159 @@ private fun DetailInfoRow(label: String, value: String) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Two-step order completion dialog:
+ * 1) Two WhatsApp notification choices (Siap Diambil / Siap Diantar) — opening WA does NOT change order status.
+ * 2) Two explicit handover confirmations (SUDAH DIAMBIL / SUDAH DIANTAR) — only these mark the order completed.
+ */
+@Composable
+fun OrderCompletionDialog(
+    identity: BusinessIdentity,
+    transaction: LaundryTransaction,
+    onConfirmHandover: (BusinessRules.HandoverMethod) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val hasWa = transaction.customerWhatsapp.isNotBlank()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = PureWhite,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth(0.92f),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pesanan Selesai",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = DlgNavy,
+                        )
+                        Text(
+                            text = "${transaction.orderNumber} • ${transaction.customerName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SlateMuted,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = SlateMuted)
+                    }
+                }
+
+                HorizontalDivider(color = DlgBorder)
+
+                // Step 1: WhatsApp notifications (does NOT change status)
+                Text(
+                    text = "1. Kirim Notifikasi WhatsApp (Opsional)",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = DlgNavy,
+                )
+                Text(
+                    text = if (hasWa) {
+                        "Membuka WhatsApp tidak otomatis mengubah status pesanan. Pastikan Anda menekan Kirim di WhatsApp."
+                    } else {
+                        "Nomor WhatsApp pelanggan belum tercatat pada transaksi ini."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateMuted,
+                )
+                OutlinedButton(
+                    onClick = {
+                        val msg = BusinessRules.buildReadyForPickupWaMessage(identity, transaction)
+                        ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, msg)
+                    },
+                    enabled = hasWa,
+                    border = BorderStroke(1.dp, PayTunai),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("completion_wa_pickup_button"),
+                ) {
+                    Icon(Icons.Filled.ShoppingBag, contentDescription = null, tint = if (hasWa) PayTunai else SlateMuted, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "PESANAN SIAP DIAMBIL (WA)",
+                        color = if (hasWa) PayTunai else SlateMuted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val msg = BusinessRules.buildReadyForDeliveryWaMessage(identity, transaction)
+                        ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, msg)
+                    },
+                    enabled = hasWa,
+                    border = BorderStroke(1.dp, DlgBlue),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("completion_wa_delivery_button"),
+                ) {
+                    Icon(Icons.Filled.LocalShipping, contentDescription = null, tint = if (hasWa) DlgBlue else SlateMuted, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "PESANAN SIAP DIANTAR (WA)",
+                        color = if (hasWa) DlgBlue else SlateMuted,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                HorizontalDivider(color = DlgBorder)
+
+                // Step 2: Explicit handover confirmation
+                Text(
+                    text = "2. Konfirmasi Penyerahan Cucian",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = DlgNavy,
+                )
+                Text(
+                    text = "Status berubah selesai & keluar dari pengingat aktif hanya setelah Anda mengonfirmasi cucian sudah diserahkan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onConfirmHandover(BusinessRules.HandoverMethod.DIAMBIL) },
+                        colors = ButtonDefaults.buttonColors(containerColor = PayTunai),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("completion_confirm_picked_up_button"),
+                    ) {
+                        Text("SUDAH DIAMBIL", fontWeight = FontWeight.Bold, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    Button(
+                        onClick = { onConfirmHandover(BusinessRules.HandoverMethod.DIANTAR) },
+                        colors = ButtonDefaults.buttonColors(containerColor = DlgBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp).testTag("completion_confirm_delivered_button"),
+                    ) {
+                        Text("SUDAH DIANTAR", fontWeight = FontWeight.Bold, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("completion_cancel_button"),
+                ) {
+                    Text("Nanti / Tutup", color = SlateMuted)
+                }
+            }
+        }
     }
 }
 

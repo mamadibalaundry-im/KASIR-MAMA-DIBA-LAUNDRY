@@ -138,6 +138,10 @@ fun FloatingLaundryBubbles(
     val surpriseProgress = remember { Animatable(0f) }
     var lastKindIndex by remember { mutableIntStateOf(-1) }
 
+    var activeAnimal by remember { mutableStateOf<AnimalEvent?>(null) }
+    val animalProgress = remember { Animatable(0f) }
+    var lastAnimalIndex by remember { mutableIntStateOf(-1) }
+
     LaunchedEffect(Unit) {
         delay(2_000L)
         val kinds = SurpriseKind.entries
@@ -161,12 +165,44 @@ fun FloatingLaundryBubbles(
                 animationSpec = tween(durationMillis = picked.durationMs, easing = LinearEasing),
             )
             activeSurprise = null
-            // Gentle gap between surprises (5 - 8.5 seconds) so the screen feels alive & joyful
-            delay(Random.nextLong(5_000L, 8_500L))
+            // Gentle gap between surprises (5.5 - 9 seconds) so the screen feels alive & calm
+            delay(Random.nextLong(5_500L, 9_000L))
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(900L)
+        val animals = AnimalKind.entries
+        while (true) {
+            var nextIdx = Random.nextInt(animals.size)
+            if (animals.size > 1 && nextIdx == lastAnimalIndex) {
+                nextIdx = (nextIdx + 1) % animals.size
+            }
+            lastAnimalIndex = nextIdx
+            val picked = animals[nextIdx]
+            val lane = if (picked.preferLowerLane) {
+                0.56f + Random.nextFloat() * 0.30f
+            } else {
+                0.18f + Random.nextFloat() * 0.42f
+            }
+            activeAnimal = AnimalEvent(
+                kind = picked,
+                fromRight = Random.nextBoolean(),
+                laneFraction = lane,
+                tintVariant = Random.nextInt(3),
+            )
+            animalProgress.snapTo(0f)
+            animalProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = picked.durationMs, easing = LinearEasing),
+            )
+            activeAnimal = null
+            delay(Random.nextLong(2_600L, 5_200L))
         }
     }
 
     val p = surpriseProgress.value
+    val ap = animalProgress.value
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
@@ -194,9 +230,15 @@ fun FloatingLaundryBubbles(
             drawCircle(color = PureWhite.copy(alpha = 0.35f), radius = r * 0.24f, center = Offset(center.x - r * 0.30f, center.y - r * 0.30f))
         }
 
-        // 2. Random cute surprise animation (20 varieties)
-        val surprise = activeSurprise ?: return@Canvas
-        drawRandomSurprise(surprise = surprise, p = p, tintColor = tintColor)
+        // 2. Cute walking/hopping animal silhouettes (12 varieties: bunny, butterfly, orange/black/white cats, etc.)
+        activeAnimal?.let { animal ->
+            drawAnimalSilhouette(event = animal, p = ap, baseTint = tintColor)
+        }
+
+        // 3. Random cute surprise animation (20 varieties)
+        activeSurprise?.let { surprise ->
+            drawRandomSurprise(surprise = surprise, p = p, tintColor = tintColor)
+        }
     }
 }
 
@@ -330,6 +372,9 @@ fun EasterEggQuoteBanner(
                 modifier = Modifier.weight(1f),
                 label = "easterEggTextSwap",
             ) { msg ->
+                val isIslamic = msg.category == EasterEggCatalog.Category.AYAT_QURAN ||
+                    msg.category == EasterEggCatalog.Category.MUTIARA_ISLAM
+                val badgeTint = if (isIslamic) Color(0xFF059669) else accentColor
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -341,13 +386,17 @@ fun EasterEggQuoteBanner(
                         modifier = Modifier.weight(1f),
                     )
                     Surface(
-                        color = accentColor.copy(alpha = 0.12f),
+                        color = badgeTint.copy(alpha = 0.12f),
                         shape = RoundedCornerShape(50.dp),
                     ) {
                         Text(
-                            text = "#${msg.index}",
+                            text = when (msg.category) {
+                                EasterEggCatalog.Category.AYAT_QURAN -> "QS"
+                                EasterEggCatalog.Category.MUTIARA_ISLAM -> "ISLAM"
+                                else -> "#${msg.index}"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = accentColor,
+                            color = badgeTint,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }

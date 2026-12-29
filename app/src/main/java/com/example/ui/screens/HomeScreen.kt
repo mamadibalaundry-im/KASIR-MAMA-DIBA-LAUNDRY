@@ -53,10 +53,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -79,13 +82,12 @@ import com.example.data.LaundryTransaction
 import com.example.data.ReminderCategory
 import com.example.data.TransactionDetail
 import com.example.ui.components.BlinkingLedDot
-import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.EasterEggQuoteBanner
+import com.example.ui.components.OrderCompletionDialog
 import com.example.ui.components.showDatePickerDialog
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.RosePrimary
 import com.example.ui.theme.SlateMuted
-import com.example.util.ReceiptAndExportUtil
 
 private val BerandaBlueDeep = Color(0xFF0A4B94)
 private val BerandaBluePrimary = Color(0xFF1565C0)
@@ -123,13 +125,22 @@ fun HomeScreen(
     onManualRefresh: () -> Unit = {},
     onOpenTransaction: (LaundryTransaction) -> Unit,
     onMarkCompleted: (LaundryTransaction) -> Unit,
+    onConfirmHandover: (LaundryTransaction, BusinessRules.HandoverMethod) -> Unit = { tx, _ -> onMarkCompleted(tx) },
 ) {
     val context = LocalContext.current
     var selectedPeriod by remember { mutableStateOf(DateFilterPeriod.BULAN_INI) }
     var startDate by remember { mutableStateOf(BusinessRules.currentMonthPrefix() + "-01") }
     var endDate by remember { mutableStateOf(BusinessRules.todayDateStr()) }
     var pendingComplete by remember { mutableStateOf<LaundryTransaction?>(null) }
-    var completedWaPrompt by remember { mutableStateOf<LaundryTransaction?>(null) }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Keep elapsed-hours due status live every minute
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
 
     val filteredTx = remember(transactions, selectedPeriod, startDate, endDate) {
         transactions.filter { BusinessRules.matchesPeriod(it.transactionDate, selectedPeriod, startDate, endDate) }
@@ -147,8 +158,12 @@ fun HomeScreen(
     val detailsByTx = remember(transactionDetails) {
         transactionDetails.groupBy { it.transactionId }
     }
-    val reminders = remember(transactions) {
-        BusinessRules.categorizeReminders(transactions)
+    val reminders = remember(transactions, detailsByTx, nowMillis) {
+        BusinessRules.categorizeReminders(
+            transactions = transactions,
+            detailsByTx = detailsByTx,
+            nowMillis = nowMillis,
+        )
     }
     val totalActiveReminders = remember(reminders) {
         reminders.values.sumOf { it.size }
@@ -166,49 +181,14 @@ fun HomeScreen(
     )
 
     pendingComplete?.let { tx ->
-        ConfirmActionDialog(
-            title = "Tandai Pesanan Selesai?",
-            message = "Pesanan ${tx.orderNumber} atas nama ${tx.customerName} akan dikeluarkan dari daftar pengingat aktif dan tetap tersimpan di Riwayat & Laporan.",
-            confirmText = "Selesai",
-            onConfirm = {
-                onMarkCompleted(tx)
-                if (appSettings.enableQuickWaMessages && tx.customerWhatsapp.isNotBlank()) {
-                    completedWaPrompt = tx
-                }
+        OrderCompletionDialog(
+            identity = identity,
+            transaction = tx,
+            onConfirmHandover = { method ->
+                onConfirmHandover(tx, method)
                 pendingComplete = null
             },
             onDismiss = { pendingComplete = null },
-        )
-    }
-
-    completedWaPrompt?.let { tx ->
-        AlertDialog(
-            onDismissRequest = { completedWaPrompt = null },
-            title = { Text("Kirim Info Siap Diambil?") },
-            text = {
-                Text("Pesanan ${tx.orderNumber} (${tx.customerName}) sudah selesai. Buka WhatsApp dengan pesan siap diambil?")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val msg = BusinessRules.buildReadyForPickupWaMessage(identity, tx)
-                        ReceiptAndExportUtil.openWhatsAppReceipt(context, tx.customerWhatsapp, msg)
-                        completedWaPrompt = null
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BerandaBalanceGreen),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Buka WA")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { completedWaPrompt = null },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Nanti") }
-            },
         )
     }
 
@@ -299,30 +279,31 @@ fun HomeScreen(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         val hasPending = appSettings.enableSyncIndicatorAndRefresh && pendingWritesCount > 0
+                                        val isRedOffline = !isOnline
                                         Box(
                                             modifier = Modifier
                                                 .size(8.dp)
-                                                .alpha(if (isOnline) ledAlpha else 1f)
+                                                .alpha(ledAlpha)
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
+                                                        isRedOffline -> Color(0xFFDC2626)
                                                         hasPending -> Color(0xFFF59E0B)
-                                                        isOnline -> Color(0xFF16A34A)
-                                                        else -> Color(0xFFF59E0B)
+                                                        else -> Color(0xFF16A34A)
                                                     }
                                                 ),
                                         )
                                         Text(
                                             text = when {
+                                                isRedOffline -> "TIDAK SINKRON"
                                                 hasPending -> "$pendingWritesCount ANTREAN"
-                                                isOnline -> "DATA BERSAMA"
-                                                else -> "OFFLINE"
+                                                else -> "DATA BERSAMA"
                                             },
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = when {
+                                                isRedOffline -> Color(0xFFB91C1C)
                                                 hasPending -> Color(0xFFB45309)
-                                                isOnline -> Color(0xFF15803D)
-                                                else -> Color(0xFFB45309)
+                                                else -> Color(0xFF15803D)
                                             },
                                         )
                                     }
@@ -703,9 +684,13 @@ fun HomeScreen(
                 items(list.size, key = { "tx_${spec.category.name}_${list[it].transactionId}" }) { idx ->
                     val tx = list[idx]
                     val items = detailsByTx[tx.transactionId].orEmpty()
+                    val dueInfo = remember(tx, items, nowMillis) {
+                        BusinessRules.calculateDueDateInfo(tx, items, nowMillis)
+                    }
                     BerandaOrderCard(
                         tx = tx,
                         details = items,
+                        dueInfo = dueInfo,
                         accentColor = spec.color,
                         isLate = spec.isLate,
                         onOpen = { onOpenTransaction(tx) },
@@ -782,6 +767,7 @@ private fun BerandaFinanceCard(
 private fun BerandaOrderCard(
     tx: LaundryTransaction,
     details: List<TransactionDetail>,
+    dueInfo: BusinessRules.DueDateInfo,
     accentColor: Color,
     isLate: Boolean,
     onOpen: () -> Unit,
@@ -802,7 +788,7 @@ private fun BerandaOrderCard(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Top Row: dot + order number + optional TERLAMBAT warning
+            // Top Row: dot + order number + speed badge + optional TERLAMBAT warning
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -827,6 +813,17 @@ private fun BerandaOrderCard(
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = accentColor,
                     )
+                    Surface(
+                        color = if (dueInfo.speed == BusinessRules.ServiceSpeed.EXPRESS) GroupTodayBg else BerandaBlueLight,
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = dueInfo.speed.shortLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                            color = if (dueInfo.speed == BusinessRules.ServiceSpeed.EXPRESS) GroupTodayColor else BerandaBluePrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
                 if (isLate) {
                     Row(
@@ -867,7 +864,7 @@ private fun BerandaOrderCard(
                     )
                     if (details.isEmpty()) {
                         Text(
-                            text = "Target kirim: ${BusinessRules.formatReadableDate(tx.deliveryDate)}",
+                            text = "Jatuh tempo: ${BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = SlateMuted,
                         )
@@ -889,6 +886,13 @@ private fun BerandaOrderCard(
                             )
                         }
                     }
+                    Text(
+                        text = "${BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr)} • ${dueInfo.remainingLabel}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
 
                 // SELESAI action button (minimum 48dp touch height)

@@ -191,6 +191,7 @@ fun AppRoot() {
                                 if (PinLockUtil.isPinEnabled(context) && awayMs > 10_000L) {
                                     isUnlocked = false
                                 }
+                                vm.onAppResumed()
                             }
                             else -> Unit
                         }
@@ -251,6 +252,10 @@ private fun AuthenticatedShell(
     val pendingWritesCount by viewModel.pendingWritesCount.collectAsStateWithLifecycle()
     val uiError by viewModel.uiError.collectAsStateWithLifecycle()
     val activeReceipt by viewModel.activeReceipt.collectAsStateWithLifecycle()
+    val sheetsConnected by viewModel.sheetsConnected.collectAsStateWithLifecycle()
+    val isSyncingSheets by viewModel.isSyncingSheets.collectAsStateWithLifecycle()
+    val sheetsStatusMessage by viewModel.sheetsStatusMessage.collectAsStateWithLifecycle()
+    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
 
     var currentDest by remember { mutableStateOf(MainDestination.HOME) }
     var selectedDetailTxId by remember { mutableStateOf<String?>(null) }
@@ -300,6 +305,13 @@ private fun AuthenticatedShell(
                 },
                 onUpdatePayment = { payMethod ->
                     viewModel.updatePayment(tx, payMethod)
+                },
+                onMarkInProgress = { toStart ->
+                    viewModel.markOrderInProgress(toStart)
+                },
+                onConfirmHandover = { toConfirm, handoverMethod ->
+                    viewModel.confirmOrderHandover(toConfirm, handoverMethod)
+                    selectedDetailTxId = null
                 },
                 onDeleteOrder = { toDelete ->
                     selectedDetailTxId = null
@@ -459,6 +471,7 @@ private fun AuthenticatedShell(
                                 onManualRefresh = { viewModel.manualRefresh() },
                                 onOpenTransaction = { selectedDetailTxId = it.transactionId },
                                 onMarkCompleted = { viewModel.markTransactionCompleted(it) },
+                                onConfirmHandover = { tx, method -> viewModel.confirmOrderHandover(tx, method) },
                             )
                             MainDestination.TRANSAKSI -> TransactionScreen(
                                 identity = identity,
@@ -517,6 +530,9 @@ private fun AuthenticatedShell(
                                 onSaveCustomer = { n, w, a, existing, onDone ->
                                     viewModel.saveCustomer(n, w, a, existing) { onDone() }
                                 },
+                                onDeleteCustomer = { cust, onDone ->
+                                    viewModel.deleteCustomer(cust) { onDone() }
+                                },
                                 onOpenTransaction = { selectedDetailTxId = it.transactionId },
                                 onBack = { currentDest = MainDestination.LAINNYA },
                             )
@@ -549,7 +565,22 @@ private fun AuthenticatedShell(
                                 onSaveGoogleSheetUrl = { viewModel.saveGoogleSheetUrl(it) },
                                 onImportCustomersFromSheet = { viewModel.importCustomersFromGoogleSheet(it) },
                                 onImportServicesFromSheet = { viewModel.importServicesFromGoogleSheet(it) },
-                                isSyncingSheet = isSaving,
+                                isSyncingSheet = isSaving || isSyncingSheets,
+                                sheetsConnected = sheetsConnected,
+                                isSyncingSheets = isSyncingSheets,
+                                sheetsStatusMessage = sheetsStatusMessage,
+                                onSheetsTokenReady = { token, triggerBackup ->
+                                    viewModel.onSheetsTokenReady(token, triggerBackup)
+                                },
+                                onSheetsAuthError = { viewModel.onSheetsAuthError(it) },
+                                onCreateMasterSheet = { token -> viewModel.createMasterGoogleSheet(token) },
+                                onPushAllToSheet = { url -> viewModel.pushAllDataToGoogleSheet(urlOverride = url, silent = false) },
+                                onPullAllFromSheet = { url -> viewModel.pullAllDataFromGoogleSheet(urlOverride = url) },
+                                backupStatus = backupStatus,
+                                onToggleAutoArchive90 = { viewModel.toggleAutoArchive90(it) },
+                                onToggleDailyDriveBackup = { viewModel.toggleDailyDriveBackup(it) },
+                                onUploadBackupToDrive = { token -> viewModel.uploadBackupToGoogleDrive(token, silent = false) },
+                                onArchiveOldRecords = { token -> viewModel.archiveOldRecordsAfterSheetsBackup(token) },
                                 onBackupExported = { viewModel.markBackupTimestamp() },
                                 onRestoreBackupJson = { viewModel.restoreBackupJson(it) },
                                 soundEffectsEnabled = soundEffectsEnabled,

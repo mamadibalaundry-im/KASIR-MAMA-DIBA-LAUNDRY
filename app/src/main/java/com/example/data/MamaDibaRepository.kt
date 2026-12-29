@@ -286,6 +286,15 @@ class MamaDibaRepository(
         }
     }
 
+    suspend fun deleteCustomer(customerId: String): Result<Unit> = runCatchingFirestore(
+        OperationType.DELETE,
+        "customers/$customerId"
+    ) {
+        requireAuthorizedUser()
+        require(customerId.isNotBlank()) { "ID pelanggan tidak valid." }
+        db.collection("customers").document(customerId).delete().await()
+    }
+
     // --- SERVICES ---
     suspend fun saveService(
         serviceId: String?,
@@ -565,6 +574,128 @@ class MamaDibaRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
         ).await()
+    }
+
+    suspend fun confirmOrderHandover(
+        tx: LaundryTransaction,
+        method: BusinessRules.HandoverMethod,
+    ): Result<Unit> = runCatchingFirestore(OperationType.UPDATE, "transactions/${tx.transactionId}") {
+        requireAuthorizedUser()
+        val updatedNotes = BusinessRules.appendHandoverNote(tx.notes, method)
+        db.collection("transactions").document(tx.transactionId).update(
+            mapOf(
+                "completed" to true,
+                "notes" to updatedNotes,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    suspend fun markOrderInProgress(
+        tx: LaundryTransaction,
+    ): Result<Unit> = runCatchingFirestore(OperationType.UPDATE, "transactions/${tx.transactionId}") {
+        requireAuthorizedUser()
+        val updatedNotes = BusinessRules.appendProcessingMarker(tx.notes)
+        db.collection("transactions").document(tx.transactionId).update(
+            mapOf(
+                "notes" to updatedNotes,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    /**
+     * Deletes ONLY completed + fully paid transactions (and their details) plus expenses
+     * strictly older than [cutoffDate] (YYYY-MM-DD, Asia/Jakarta).
+     * Call ONLY after Google Sheets permanent merge-backup succeeds!
+     */
+    suspend fun archiveOlderThanDate(
+        transactions: List<LaundryTransaction>,
+        expenses: List<Expense>,
+        cutoffDate: String,
+    ): Result<Pair<Int, Int>> = runCatchingFirestore(OperationType.DELETE, "archive_cleanup") {
+        requireAuthorizedUser()
+        val eligibleTx = transactions.filter {
+            it.completed &&
+                it.paymentStatus == PaymentStatus.LUNAS.key &&
+                it.transactionDate.isNotBlank() &&
+                it.transactionDate < cutoffDate
+        }
+        val eligibleExp = expenses.filter {
+            it.date.isNotBlank() && it.date < cutoffDate
+        }
+
+        val refsToDelete = mutableListOf<com.google.firebase.firestore.DocumentReference>()
+        eligibleTx.forEach { tx ->
+            val detSnap = db.collection("transactionDetails")
+                .whereEqualTo("transactionId", tx.transactionId)
+                .get()
+                .await()
+            detSnap.documents.forEach { refsToDelete.add(it.reference) }
+            refsToDelete.add(db.collection("transactions").document(tx.transactionId))
+        }
+        eligibleExp.forEach { exp ->
+            refsToDelete.add(db.collection("expenses").document(exp.expenseId))
+        }
+
+        refsToDelete.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { batch.delete(it) }
+            batch.commit().await()
+        }
+        eligibleTx.size to eligibleExp.size
+    }
+
+    /**
+     * One-shot read of all collections and settings from Firestore to generate a full JSON backup.
+     * Used by the daily 02:00 WIB background Drive backup receiver when no UI ViewModel is active.
+     */
+    suspend fun fetchFullBackupJsonPayload(): Result<String> = runCatchingFirestore(OperationType.LIST, "backup_snapshot") {
+        requireAuthorizedUser()
+        val customers = db.collection("customers").get().await().documents.mapNotNull {
+            it.toObject(Customer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val services = db.collection("services").get().await().documents.mapNotNull {
+            it.toObject(LaundryService::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val transactions = db.collection("transactions").get().await().documents.mapNotNull {
+            it.toObject(LaundryTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val details = db.collection("transactionDetails").get().await().documents.mapNotNull {
+            it.toObject(TransactionDetail::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val expenses = db.collection("expenses").get().await().documents.mapNotNull {
+            it.toObject(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        val settingsCol = db.collection("settings")
+        val identity = settingsCol.document("businessIdentity").get().await()
+            .toObject(BusinessIdentity::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: BusinessIdentity()
+        val receiptSettings = settingsCol.document("receiptSettings").get().await()
+            .toObject(ReceiptSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: ReceiptSettings()
+        val notificationSettings = settingsCol.document("notificationSettings").get().await()
+            .toObject(NotificationSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: NotificationSettings()
+        val fontSettings = settingsCol.document("fontSettings").get().await()
+            .toObject(FontSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: FontSettings()
+        val appSettings = settingsCol.document("appSettings").get().await()
+            .toObject(AppSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?: AppSettings()
+
+        com.example.util.ReceiptAndExportUtil.buildBackupJson(
+            identity = identity,
+            receiptSettings = receiptSettings,
+            notificationSettings = notificationSettings,
+            fontSettings = fontSettings,
+            appSettings = appSettings,
+            customers = customers,
+            services = services,
+            transactions = transactions,
+            details = details,
+            expenses = expenses,
+        )
     }
 
     /**
@@ -935,6 +1066,127 @@ class MamaDibaRepository(
             count++
         }
         count
+    }
+
+    suspend fun importFullSnapshotFromSheet(
+        snapshot: com.example.util.FullSheetSnapshot,
+        existingCustomers: List<Customer>,
+        existingServices: List<LaundryService>,
+        existingTransactions: List<LaundryTransaction>,
+        existingExpenses: List<Expense>,
+    ): Result<String> = runCatchingFirestore(OperationType.WRITE, "google_sheets_import") {
+        requireAuthorizedUser()
+        var custAdded = 0
+        var svcAdded = 0
+        var txAdded = 0
+        var detAdded = 0
+        var expAdded = 0
+
+        if (snapshot.customers.isNotEmpty()) {
+            custAdded = importCustomersFromSheet(snapshot.customers, existingCustomers).getOrThrow()
+        }
+        if (snapshot.services.isNotEmpty()) {
+            svcAdded = importServicesFromSheet(snapshot.services, existingServices).getOrThrow()
+        }
+
+        val txById = existingTransactions.associateBy { it.transactionId }.toMutableMap()
+        val txByOrder = existingTransactions.associateBy { it.orderNumber }.toMutableMap()
+
+        for (row in snapshot.transactions) {
+            val existing = txById[row.transactionId] ?: txByOrder[row.orderNumber]
+            if (existing != null) {
+                // Only update mutable status/notes/payment if changed — never overwrite orderNumber/createdAt
+                if (existing.paymentStatus != row.paymentStatus ||
+                    existing.completed != row.completed ||
+                    existing.amountPaid != row.amountPaid
+                ) {
+                    db.collection("transactions").document(existing.transactionId).update(
+                        mapOf(
+                            "paymentMethod" to row.paymentMethod,
+                            "paymentStatus" to row.paymentStatus,
+                            "amountPaid" to row.amountPaid,
+                            "completed" to row.completed,
+                            "notes" to row.notes.ifBlank { existing.notes },
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            } else {
+                val safeId = row.transactionId.take(120)
+                db.collection("transactions").document(safeId).set(
+                    mapOf(
+                        "transactionId" to safeId,
+                        "orderNumber" to row.orderNumber,
+                        "transactionDate" to row.transactionDate,
+                        "transactionTime" to row.transactionTime,
+                        "customerId" to row.customerId.take(120),
+                        "customerName" to row.customerName.take(100),
+                        "customerWhatsapp" to row.customerWhatsapp.take(30),
+                        "subtotal" to row.subtotal,
+                        "total" to row.total,
+                        "amountPaid" to row.amountPaid,
+                        "paymentMethod" to row.paymentMethod,
+                        "paymentStatus" to row.paymentStatus,
+                        "deliveryDate" to row.deliveryDate,
+                        "completed" to row.completed,
+                        "notes" to row.notes.take(400),
+                        "pieceCount" to row.pieceCount,
+                        "discount" to row.discount,
+                        "deliveryFee" to row.deliveryFee,
+                        "expressFee" to row.expressFee,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                txById[safeId] = LaundryTransaction(transactionId = safeId, orderNumber = row.orderNumber)
+                txByOrder[row.orderNumber] = LaundryTransaction(transactionId = safeId, orderNumber = row.orderNumber)
+                txAdded++
+            }
+        }
+
+        for (det in snapshot.details) {
+            if (!txById.containsKey(det.transactionId)) continue
+            val detRef = db.collection("transactionDetails").document(det.detailId.take(120))
+            if (!detRef.get().await().exists()) {
+                detRef.set(
+                    mapOf(
+                        "detailId" to det.detailId.take(120),
+                        "transactionId" to det.transactionId.take(120),
+                        "serviceId" to det.serviceId.take(64),
+                        "serviceName" to det.serviceName.take(100),
+                        "quantity" to det.quantity,
+                        "unit" to det.unit.take(20),
+                        "unitPrice" to det.unitPrice,
+                        "subtotal" to det.subtotal,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                detAdded++
+            }
+        }
+
+        val expById = existingExpenses.associateBy { it.expenseId }
+        for (exp in snapshot.expenses) {
+            val safeId = exp.expenseId.take(120)
+            if (!expById.containsKey(safeId)) {
+                db.collection("expenses").document(safeId).set(
+                    mapOf(
+                        "expenseId" to safeId,
+                        "date" to exp.date,
+                        "itemName" to exp.itemName.take(120),
+                        "quantity" to exp.quantity,
+                        "unit" to exp.unit.take(30),
+                        "totalPrice" to exp.totalPrice,
+                        "category" to exp.category.take(40),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                expAdded++
+            }
+        }
+
+        "Sinkron selesai: $custAdded pelanggan, $svcAdded layanan, $txAdded transaksi baru, $detAdded detail, $expAdded pengeluaran baru."
     }
 
     // --- RESTORE FROM JSON BACKUP (NON-DESTRUCTIVE UPSERT) ---

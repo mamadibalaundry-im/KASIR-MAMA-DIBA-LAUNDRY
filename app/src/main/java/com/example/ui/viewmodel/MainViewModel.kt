@@ -22,11 +22,17 @@ import com.example.data.PaymentMethod
 import com.example.data.ReceiptSettings
 import com.example.data.TransactionDetail
 import com.example.data.friendlyErrorMessage
+import com.example.util.BackupStatusSnapshot
+import com.example.util.BackupStatusStore
+import com.example.util.GoogleSheetsApiUtil
 import com.example.util.GoogleSheetsSyncUtil
 import com.example.util.ReceiptAndExportUtil
+import com.example.util.SheetsAuthExpiredException
 import com.example.util.SoundEffectUtil
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -78,6 +84,37 @@ class MainViewModel(
     private val _soundEffectsEnabled = MutableStateFlow(SoundEffectUtil.isSoundEnabled(context))
     val soundEffectsEnabled: StateFlow<Boolean> = _soundEffectsEnabled.asStateFlow()
 
+    // Live Google Sheets OAuth session (token kept in memory only, never persisted plaintext)
+    private var sheetsAccessToken: String? = null
+    private var autoBackupJob: Job? = null
+    private var isAutoSyncRunning = false
+    private var lastSilentAutoAttemptMs = 0L
+    private var hasPushedSheetsThisSession = false
+
+    @Volatile private var hasLoadedCustomers = false
+    @Volatile private var hasLoadedServices = false
+    @Volatile private var hasLoadedTransactions = false
+    @Volatile private var hasLoadedDetails = false
+    @Volatile private var hasLoadedExpenses = false
+
+    private val _sheetsConnected = MutableStateFlow(false)
+    val sheetsConnected: StateFlow<Boolean> = _sheetsConnected.asStateFlow()
+
+    private val _isSyncingSheets = MutableStateFlow(false)
+    val isSyncingSheets: StateFlow<Boolean> = _isSyncingSheets.asStateFlow()
+
+    private val _sheetsStatusMessage = MutableStateFlow<String?>(null)
+    val sheetsStatusMessage: StateFlow<String?> = _sheetsStatusMessage.asStateFlow()
+
+    private val _backupStatus = MutableStateFlow(BackupStatusStore.read(context))
+    val backupStatus: StateFlow<BackupStatusSnapshot> = _backupStatus.asStateFlow()
+
+    init {
+        if (_backupStatus.value.dailyDriveBackupEnabled) {
+            BackupStatusStore.scheduleDaily02WibAlarm(context)
+        }
+    }
+
     fun setSoundEffectsEnabled(enabled: Boolean) {
         SoundEffectUtil.setSoundEnabled(context, enabled)
         _soundEffectsEnabled.value = enabled
@@ -87,26 +124,45 @@ class MainViewModel(
     }
 
     val customers: StateFlow<List<Customer>> = repository.observeCustomers()
+        .map { list ->
+            hasLoadedCustomers = true
+            list
+        }
         .onEachSync()
         .safeState(emptyList())
 
     val services: StateFlow<List<LaundryService>> = repository.observeServices()
+        .map { list ->
+            hasLoadedServices = true
+            list
+        }
         .onEachSync()
         .safeState(emptyList())
 
     val transactions: StateFlow<List<LaundryTransaction>> = repository.observeTransactionsWithSync()
         .map { (list, pending) ->
+            hasLoadedTransactions = true
             _pendingWritesCount.value = pending
-            _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+            if (_isOnline.value && pending == 0) {
+                _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+            }
             list
         }
         .safeState(emptyList())
 
     val transactionDetails: StateFlow<List<TransactionDetail>> = repository.observeTransactionDetails()
+        .map { list ->
+            hasLoadedDetails = true
+            list
+        }
         .onEachSync()
         .safeState(emptyList())
 
     val expenses: StateFlow<List<Expense>> = repository.observeExpenses()
+        .map { list ->
+            hasLoadedExpenses = true
+            list
+        }
         .onEachSync()
         .safeState(emptyList())
 
@@ -128,8 +184,28 @@ class MainViewModel(
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            _isOnline.value = true
-            _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+            val wasOnline = _isOnline.value
+            val online = checkCurrentConnectivity(context)
+            _isOnline.value = online
+            if (online && _pendingWritesCount.value == 0) {
+                _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+            }
+            if (!wasOnline && online) {
+                trySilentAutoSync("network", forceSheetsPush = true)
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val wasOnline = _isOnline.value
+            val online = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            _isOnline.value = online
+            if (online && _pendingWritesCount.value == 0) {
+                _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+            }
+            if (!wasOnline && online) {
+                trySilentAutoSync("network", forceSheetsPush = true)
+            }
         }
 
         override fun onLost(network: Network) {
@@ -149,11 +225,89 @@ class MainViewModel(
 
         viewModelScope.launch {
             repository.ensureDefaultDataSeeded()
+            trySilentAutoSync("init")
+        }
+    }
+
+    fun onAppResumed() {
+        _isOnline.value = checkCurrentConnectivity(context)
+        _backupStatus.value = BackupStatusStore.read(context)
+        if (_backupStatus.value.dailyDriveBackupEnabled) {
+            BackupStatusStore.scheduleDaily02WibAlarm(context)
+        }
+        trySilentAutoSync("resume")
+    }
+
+    /**
+     * Runs completely silent background automation after 1-time Google consent:
+     * 1. Silently refreshes OAuth token (no popup ever).
+     * 2. Syncs Google Sheets if URL is set and needed.
+     * 3. Automatically runs >90-day archive once per day right after Sheets backup succeeds.
+     * 4. Automatically uploads today's JSON backup to Google Drive if not yet backed up today
+     *    (guarantees daily backup even if Redmi 9C/MIUI delays the 02:00 WIB alarm).
+     */
+    fun trySilentAutoSync(reason: String, forceSheetsPush: Boolean = false) {
+        if (!_isOnline.value || isAutoSyncRunning) return
+        val now = System.currentTimeMillis()
+        if (!forceSheetsPush && (now - lastSilentAutoAttemptMs) < 20_000L) return
+        lastSilentAutoAttemptMs = now
+
+        viewModelScope.launch {
+            isAutoSyncRunning = true
+            try {
+                val token = sheetsAccessToken?.takeIf { it.isNotBlank() }
+                    ?: GoogleSheetsApiUtil.requestSilentToken(context)
+                if (token.isNullOrBlank()) {
+                    _sheetsConnected.value = false
+                    BackupStatusStore.setSheetsNeedsConsent(context, true)
+                    _backupStatus.value = BackupStatusStore.read(context)
+                    return@launch
+                }
+
+                sheetsAccessToken = token
+                _sheetsConnected.value = true
+                BackupStatusStore.setSheetsNeedsConsent(context, false)
+                _backupStatus.value = BackupStatusStore.read(context)
+
+                // Wait briefly for initial Firestore snapshots so we never push/backup empty pre-load state
+                var waited = 0
+                while (waited < 25 && !(hasLoadedCustomers && hasLoadedServices && hasLoadedTransactions && hasLoadedDetails && hasLoadedExpenses)) {
+                    delay(200L)
+                    waited++
+                }
+                if (!(hasLoadedCustomers && hasLoadedServices && hasLoadedTransactions && hasLoadedDetails && hasLoadedExpenses)) {
+                    return@launch
+                }
+
+                val snap = BackupStatusStore.read(context)
+                val today = BusinessRules.todayDateStr()
+                val sheetId = GoogleSheetsApiUtil.extractSpreadsheetId(appSettings.value.googleSheetUrl.trim())
+                val needArchiveCheck = snap.autoArchive90Enabled && snap.lastAutoArchiveDate != today
+                val needSheetsPush = sheetId != null && (
+                    forceSheetsPush ||
+                        !hasPushedSheetsThisSession ||
+                        !snap.lastSheetsSyncAt.startsWith(today) ||
+                        needArchiveCheck
+                    )
+
+                if (needSheetsPush && sheetId != null) {
+                    pushAllDataToGoogleSheetSuspend(token = token, sheetId = sheetId, silent = true)
+                }
+
+                val latestSnap = BackupStatusStore.read(context)
+                if (latestSnap.dailyDriveBackupEnabled && latestSnap.lastDriveBackupDate != today) {
+                    uploadBackupToGoogleDriveSuspend(token = token, silent = true)
+                }
+            } finally {
+                isAutoSyncRunning = false
+            }
         }
     }
 
     private fun <T> Flow<T>.onEachSync(): Flow<T> = map { value ->
-        _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+        if (_isOnline.value && _pendingWritesCount.value == 0) {
+            _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+        }
         value
     }
 
@@ -217,9 +371,25 @@ class MainViewModel(
                     _snackbarMessage.tryEmit(
                         if (existingCustomer == null) "Pelanggan ${saved.name} ditambahkan." else "Data pelanggan diperbarui."
                     )
+                    scheduleAutoSheetsBackup()
                     onSaved(saved)
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal menyimpan pelanggan.") }
+            _isSaving.value = false
+        }
+    }
+
+    fun deleteCustomer(customer: Customer, onDeleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.deleteCustomer(customer.customerId)
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Pelanggan ${customer.name} berhasil dihapus.")
+                    scheduleAutoSheetsBackup()
+                    onDeleted()
+                }
+                .onFailure { _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal menghapus pelanggan.") }
             _isSaving.value = false
         }
     }
@@ -294,6 +464,7 @@ class MainViewModel(
                     ReceiptAndExportUtil.openWhatsAppReceipt(context, tx.customerWhatsapp, receiptText)
                 }
                 onSuccess(tx, details)
+                scheduleAutoSheetsBackup()
             }.onFailure {
                 _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal menyimpan transaksi.")
             }
@@ -312,6 +483,7 @@ class MainViewModel(
                         SoundEffectUtil.playSettingsSaved(context)
                     }
                     _snackbarMessage.tryEmit("Pembayaran ${tx.orderNumber} diperbarui ke ${method.label}.")
+                    scheduleAutoSheetsBackup()
                     if (notificationSettings.value.paymentReceived && method != PaymentMethod.BELUM_BAYAR) {
                         ReceiptAndExportUtil.showCashierNotification(
                             context,
@@ -346,8 +518,38 @@ class MainViewModel(
                 .onSuccess {
                     SoundEffectUtil.playOrderCompleted(context)
                     _snackbarMessage.tryEmit("Pesanan ${tx.orderNumber} ditandai selesai.")
+                    scheduleAutoSheetsBackup()
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal menandai pesanan selesai.") }
+            _isSaving.value = false
+        }
+    }
+
+    fun confirmOrderHandover(tx: LaundryTransaction, method: BusinessRules.HandoverMethod) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.confirmOrderHandover(tx, method)
+                .onSuccess {
+                    SoundEffectUtil.playOrderCompleted(context)
+                    val label = if (method == BusinessRules.HandoverMethod.DIAMBIL) "SUDAH DIAMBIL" else "SUDAH DIANTAR"
+                    _snackbarMessage.tryEmit("Pesanan ${tx.orderNumber} dikonfirmasi $label.")
+                    scheduleAutoSheetsBackup()
+                }
+                .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal mengonfirmasi penyerahan pesanan.") }
+            _isSaving.value = false
+        }
+    }
+
+    fun markOrderInProgress(tx: LaundryTransaction) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.markOrderInProgress(tx)
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Pesanan ${tx.orderNumber} dipindahkan ke Harus Diproses.")
+                    scheduleAutoSheetsBackup()
+                }
+                .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal memperbarui status proses.") }
             _isSaving.value = false
         }
     }
@@ -388,6 +590,7 @@ class MainViewModel(
                 if (_activeReceipt.value?.transaction?.transactionId == updatedTx.transactionId) {
                     _activeReceipt.value = ReceiptPreviewPayload(updatedTx, updatedDetails)
                 }
+                scheduleAutoSheetsBackup()
                 onSaved(updatedTx, updatedDetails)
             }.onFailure {
                 _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal memperbarui pesanan.")
@@ -405,6 +608,7 @@ class MainViewModel(
                     if (_activeReceipt.value?.transaction?.transactionId == tx.transactionId) {
                         _activeReceipt.value = null
                     }
+                    scheduleAutoSheetsBackup()
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal menghapus transaksi.") }
             _isSaving.value = false
@@ -437,6 +641,7 @@ class MainViewModel(
                             "$itemName - ${BusinessRules.formatRupiah(totalPrice)}"
                         )
                     }
+                    scheduleAutoSheetsBackup()
                     onSaved()
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal menyimpan pengeluaran.") }
@@ -447,7 +652,10 @@ class MainViewModel(
     fun deleteExpense(expenseId: String) {
         viewModelScope.launch {
             repository.deleteExpense(expenseId)
-                .onSuccess { _snackbarMessage.tryEmit("Pengeluaran dihapus.") }
+                .onSuccess {
+                    _snackbarMessage.tryEmit("Pengeluaran dihapus.")
+                    scheduleAutoSheetsBackup()
+                }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal menghapus pengeluaran.") }
         }
     }
@@ -466,6 +674,7 @@ class MainViewModel(
                 .onSuccess {
                     SoundEffectUtil.playSettingsSaved(context)
                     _snackbarMessage.tryEmit("Layanan \"$name\" berhasil disimpan.")
+                    scheduleAutoSheetsBackup()
                     onSaved()
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, it.message ?: "Gagal menyimpan layanan.") }
@@ -479,6 +688,7 @@ class MainViewModel(
                 .onSuccess {
                     SoundEffectUtil.playSettingsSaved(context)
                     _snackbarMessage.tryEmit("Identitas usaha diperbarui.")
+                    scheduleAutoSheetsBackup()
                 }
                 .onFailure { _uiError.value = friendlyErrorMessage(it, "Gagal menyimpan identitas usaha.") }
         }
@@ -531,8 +741,351 @@ class MainViewModel(
     }
 
     fun saveGoogleSheetUrl(url: String) {
-        saveAppSettings(appSettings.value.copy(googleSheetUrl = url.trim()))
-        _snackbarMessage.tryEmit("Link Google Sheet disimpan.")
+        val trimmed = url.trim()
+        saveAppSettings(appSettings.value.copy(googleSheetUrl = trimmed))
+        _snackbarMessage.tryEmit("Link Google Sheet disimpan — menyinkronkan otomatis...")
+        if (GoogleSheetsApiUtil.extractSpreadsheetId(trimmed) != null) {
+            trySilentAutoSync("url_saved", forceSheetsPush = true)
+        }
+    }
+
+    fun onSheetsTokenReady(token: String, triggerBackup: Boolean = false) {
+        sheetsAccessToken = token
+        _sheetsConnected.value = true
+        BackupStatusStore.setSheetsNeedsConsent(context, false)
+        _backupStatus.value = BackupStatusStore.read(context)
+        _sheetsStatusMessage.value = "Terhubung • Semua sinkron & backup berjalan otomatis."
+        _snackbarMessage.tryEmit("Otomatisasi Google Sheets & Drive aktif!")
+        if (triggerBackup && appSettings.value.googleSheetUrl.isNotBlank()) {
+            pushAllDataToGoogleSheet(silent = false)
+        } else {
+            trySilentAutoSync("consent")
+        }
+    }
+
+    fun onSheetsAuthError(message: String) {
+        _sheetsConnected.value = false
+        _sheetsStatusMessage.value = message
+        _uiError.value = message
+    }
+
+    fun scheduleAutoSheetsBackup() {
+        val url = appSettings.value.googleSheetUrl.trim()
+        if (url.isBlank() || !_isOnline.value) return
+        autoBackupJob?.cancel()
+        autoBackupJob = viewModelScope.launch {
+            delay(3_000L)
+            val sheetId = GoogleSheetsApiUtil.extractSpreadsheetId(appSettings.value.googleSheetUrl.trim())
+                ?: return@launch
+            val token = sheetsAccessToken?.takeIf { it.isNotBlank() }
+                ?: GoogleSheetsApiUtil.requestSilentToken(context)
+            if (token.isNullOrBlank()) {
+                _sheetsConnected.value = false
+                BackupStatusStore.setSheetsNeedsConsent(context, true)
+                _backupStatus.value = BackupStatusStore.read(context)
+                return@launch
+            }
+            sheetsAccessToken = token
+            _sheetsConnected.value = true
+            pushAllDataToGoogleSheetSuspend(token = token, sheetId = sheetId, silent = true)
+        }
+    }
+
+    fun createMasterGoogleSheet(token: String) {
+        sheetsAccessToken = token
+        _sheetsConnected.value = true
+        BackupStatusStore.setSheetsNeedsConsent(context, false)
+        _backupStatus.value = BackupStatusStore.read(context)
+        viewModelScope.launch {
+            _isSyncingSheets.value = true
+            _sheetsStatusMessage.value = "Membuat spreadsheet master 6 sheet..."
+            GoogleSheetsApiUtil.createMasterSpreadsheet(token)
+                .onSuccess { created ->
+                    val updated = appSettings.value.copy(googleSheetUrl = created.spreadsheetUrl)
+                    repository.saveAppSettings(updated)
+                    _sheetsStatusMessage.value = "Spreadsheet master siap! Menyalin data..."
+                    _snackbarMessage.tryEmit("Spreadsheet master 6 sheet berhasil dibuat!")
+                    pushAllDataToGoogleSheet(urlOverride = created.spreadsheetUrl, silent = false)
+                }
+                .onFailure { err ->
+                    handleSheetsFailure(err, "Gagal membuat spreadsheet master.")
+                }
+            _isSyncingSheets.value = false
+        }
+    }
+
+    fun pushAllDataToGoogleSheet(urlOverride: String? = null, silent: Boolean = false) {
+        val rawUrl = (urlOverride ?: appSettings.value.googleSheetUrl).trim()
+        val sheetId = GoogleSheetsApiUtil.extractSpreadsheetId(rawUrl)
+        if (sheetId == null) {
+            if (!silent) _uiError.value = "Link Google Sheets tidak valid atau belum diisi."
+            return
+        }
+        viewModelScope.launch {
+            val token = sheetsAccessToken?.takeIf { it.isNotBlank() }
+                ?: if (silent) GoogleSheetsApiUtil.requestSilentToken(context) else null
+            if (token.isNullOrBlank()) {
+                if (!silent) _uiError.value = "Hubungkan akun Google Sheets terlebih dahulu."
+                return@launch
+            }
+            sheetsAccessToken = token
+            _sheetsConnected.value = true
+            pushAllDataToGoogleSheetSuspend(token = token, sheetId = sheetId, silent = silent)
+        }
+    }
+
+    private suspend fun pushAllDataToGoogleSheetSuspend(
+        token: String,
+        sheetId: String,
+        silent: Boolean,
+    ) {
+        _isSyncingSheets.value = true
+        try {
+            GoogleSheetsApiUtil.pushAllDataToSheet(
+                accessToken = token,
+                spreadsheetId = sheetId,
+                identity = businessIdentity.value,
+                customers = customers.value,
+                services = services.value,
+                transactions = transactions.value,
+                details = transactionDetails.value,
+                expenses = expenses.value,
+            ).onSuccess { rowSummary ->
+                val stamp = "${BusinessRules.todayDateStr()} ${BusinessRules.currentTimeStr()} WIB"
+                hasPushedSheetsThisSession = true
+                _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+                _sheetsStatusMessage.value = "Otomatis tersinkron • $stamp ($rowSummary)"
+                BackupStatusStore.recordSheetsSuccess(context, stamp, rowSummary)
+                _backupStatus.value = BackupStatusStore.read(context)
+                repository.saveAppSettings(appSettings.value.copy(lastBackupAt = stamp))
+                if (!silent) {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Semua data berhasil di-backup ke Google Sheets ($rowSummary).")
+                }
+                maybeAutoArchiveAfterSheetsSuccess(stamp)
+            }.onFailure { err ->
+                BackupStatusStore.recordSheetsFailure(context, err.localizedMessage ?: "Gagal sinkron")
+                _backupStatus.value = BackupStatusStore.read(context)
+                handleSheetsFailure(err, "Gagal mengirim data ke Google Sheets.", silent = silent)
+            }
+        } finally {
+            _isSyncingSheets.value = false
+        }
+    }
+
+    /**
+     * Runs once per day automatically right after a confirmed Google Sheets merge-backup succeeds.
+     * Deletes ONLY completed + fully paid transactions and expenses strictly older than 90 days.
+     */
+    private suspend fun maybeAutoArchiveAfterSheetsSuccess(stamp: String) {
+        val snap = BackupStatusStore.read(context)
+        val today = BusinessRules.todayDateStr()
+        if (!snap.autoArchive90Enabled || snap.lastAutoArchiveDate == today) return
+
+        val cutoffDate = BusinessRules.addDaysToDate(today, -90)
+        repository.archiveOlderThanDate(transactions.value, expenses.value, cutoffDate)
+            .onSuccess { (txCount, expCount) ->
+                if (txCount > 0 || expCount > 0) {
+                    val summary = "$txCount transaksi & $expCount pengeluaran (< $cutoffDate) otomatis diarsipkan dari Firebase"
+                    BackupStatusStore.recordFirebaseCleanup(context, stamp, summary)
+                } else {
+                    BackupStatusStore.recordAutoArchiveCheckDate(context, today)
+                }
+                _backupStatus.value = BackupStatusStore.read(context)
+            }
+            .onFailure {
+                // Keep lastAutoArchiveDate unchanged so it safely retries next sync
+            }
+    }
+
+    fun toggleDailyDriveBackup(enabled: Boolean) {
+        BackupStatusStore.setDailyDriveBackupEnabled(context, enabled)
+        _backupStatus.value = BackupStatusStore.read(context)
+        _snackbarMessage.tryEmit(
+            if (enabled) "Backup otomatis Google Drive 02:00 WIB diaktifkan."
+            else "Backup otomatis harian Google Drive dimatikan."
+        )
+        if (enabled) {
+            trySilentAutoSync("drive_toggle")
+        }
+    }
+
+    fun toggleAutoArchive90(enabled: Boolean) {
+        BackupStatusStore.setAutoArchive90Enabled(context, enabled)
+        _backupStatus.value = BackupStatusStore.read(context)
+        _snackbarMessage.tryEmit(
+            if (enabled) "Arsip otomatis Firebase >90 hari (pasca-backup Sheets) diaktifkan."
+            else "Arsip otomatis Firebase >90 hari dimatikan."
+        )
+    }
+
+    fun uploadBackupToGoogleDrive(tokenOverride: String? = null, silent: Boolean = false) {
+        val token = tokenOverride ?: sheetsAccessToken
+        if (token.isNullOrBlank()) {
+            if (!silent) _uiError.value = "Hubungkan akun Google terlebih dahulu untuk backup ke Drive."
+            return
+        }
+        if (tokenOverride != null) {
+            sheetsAccessToken = tokenOverride
+            _sheetsConnected.value = true
+        }
+        viewModelScope.launch {
+            uploadBackupToGoogleDriveSuspend(token = token, silent = silent)
+        }
+    }
+
+    private suspend fun uploadBackupToGoogleDriveSuspend(token: String, silent: Boolean) {
+        _isSyncingSheets.value = true
+        if (!silent) _sheetsStatusMessage.value = "Mengunggah backup JSON ke Google Drive..."
+        try {
+            val fileName = "Backup_MamaDiba_${BusinessRules.todayDateStr()}.json"
+            val json = ReceiptAndExportUtil.buildBackupJson(
+                businessIdentity.value,
+                receiptSettings.value,
+                notificationSettings.value,
+                fontSettings.value,
+                appSettings.value,
+                customers.value,
+                services.value,
+                transactions.value,
+                transactionDetails.value,
+                expenses.value,
+            )
+            GoogleSheetsApiUtil.uploadJsonBackupToDrive(token, fileName, json)
+                .onSuccess { savedName ->
+                    val stamp = "${BusinessRules.todayDateStr()} ${BusinessRules.currentTimeStr()} WIB"
+                    BackupStatusStore.recordDriveBackupSuccess(context, stamp, savedName)
+                    _backupStatus.value = BackupStatusStore.read(context)
+                    _sheetsStatusMessage.value = "Backup otomatis Google Drive sukses • $stamp"
+                    if (!silent) {
+                        SoundEffectUtil.playSettingsSaved(context)
+                        _snackbarMessage.tryEmit("Backup $savedName tersimpan di Google Drive!")
+                    }
+                }
+                .onFailure { err ->
+                    BackupStatusStore.recordDriveBackupFailure(context, err.localizedMessage ?: "Gagal upload")
+                    _backupStatus.value = BackupStatusStore.read(context)
+                    handleSheetsFailure(err, "Gagal mengunggah backup ke Google Drive.", silent = silent)
+                }
+        } finally {
+            _isSyncingSheets.value = false
+        }
+    }
+
+    /**
+     * Safety-first 90-day cleanup:
+     * 1. Runs permanent merge-backup to Google Sheets FIRST.
+     * 2. Only if Sheets backup SUCCEEDS, deletes completed+paid transactions & expenses older than 90 days from Firestore.
+     */
+    fun archiveOldRecordsAfterSheetsBackup(tokenOverride: String? = null) {
+        val token = tokenOverride ?: sheetsAccessToken
+        if (token.isNullOrBlank()) {
+            _uiError.value = "Hubungkan Google Sheets terlebih dahulu agar data >90 hari pasti ter-backup."
+            return
+        }
+        val sheetId = GoogleSheetsApiUtil.extractSpreadsheetId(appSettings.value.googleSheetUrl.trim())
+        if (sheetId == null) {
+            _uiError.value = "Tautkan URL Google Sheets Master terlebih dahulu sebelum membersihkan data."
+            return
+        }
+        if (tokenOverride != null) {
+            sheetsAccessToken = tokenOverride
+            _sheetsConnected.value = true
+        }
+        val cutoffDate = BusinessRules.addDaysToDate(BusinessRules.todayDateStr(), -90)
+        viewModelScope.launch {
+            _isSyncingSheets.value = true
+            _sheetsStatusMessage.value = "Memverifikasi backup Google Sheets sebelum arsip >90 hari..."
+            val pushResult = GoogleSheetsApiUtil.pushAllDataToSheet(
+                accessToken = token,
+                spreadsheetId = sheetId,
+                identity = businessIdentity.value,
+                customers = customers.value,
+                services = services.value,
+                transactions = transactions.value,
+                details = transactionDetails.value,
+                expenses = expenses.value,
+            )
+            pushResult.onSuccess { rowSummary ->
+                val stamp = "${BusinessRules.todayDateStr()} ${BusinessRules.currentTimeStr()} WIB"
+                BackupStatusStore.recordSheetsSuccess(context, stamp, rowSummary)
+                repository.archiveOlderThanDate(transactions.value, expenses.value, cutoffDate)
+                    .onSuccess { (txCount, expCount) ->
+                        val summary = if (txCount == 0 && expCount == 0) {
+                            "Tidak ada data selesai & lunas sebelum $cutoffDate"
+                        } else {
+                            "$txCount transaksi & $expCount pengeluaran (< $cutoffDate) dibersihkan dari Firebase"
+                        }
+                        BackupStatusStore.recordFirebaseCleanup(context, stamp, summary)
+                        _backupStatus.value = BackupStatusStore.read(context)
+                        _sheetsStatusMessage.value = "Arsip selesai: $summary"
+                        SoundEffectUtil.playSettingsSaved(context)
+                        _snackbarMessage.tryEmit("Backup aman! $summary.")
+                    }
+                    .onFailure { err ->
+                        _backupStatus.value = BackupStatusStore.read(context)
+                        _uiError.value = friendlyErrorMessage(err, "Backup Sheets sukses, namun pembersihan Firebase gagal.")
+                    }
+            }.onFailure { err ->
+                BackupStatusStore.recordSheetsFailure(context, err.localizedMessage ?: "Gagal backup")
+                _backupStatus.value = BackupStatusStore.read(context)
+                handleSheetsFailure(err, "Pembersihan dibatalkan karena backup Google Sheets gagal.")
+            }
+            _isSyncingSheets.value = false
+        }
+    }
+
+    fun pullAllDataFromGoogleSheet(urlOverride: String? = null) {
+        val token = sheetsAccessToken
+        if (token.isNullOrBlank()) {
+            _uiError.value = "Hubungkan akun Google Sheets terlebih dahulu."
+            return
+        }
+        val rawUrl = (urlOverride ?: appSettings.value.googleSheetUrl).trim()
+        val sheetId = GoogleSheetsApiUtil.extractSpreadsheetId(rawUrl)
+        if (sheetId == null) {
+            _uiError.value = "Link Google Sheets tidak valid atau belum diisi."
+            return
+        }
+        viewModelScope.launch {
+            _isSyncingSheets.value = true
+            _sheetsStatusMessage.value = "Menarik data lama dari Google Sheets..."
+            GoogleSheetsApiUtil.pullAllDataFromSheet(token, sheetId)
+                .mapCatching { snapshot ->
+                    repository.importFullSnapshotFromSheet(
+                        snapshot = snapshot,
+                        existingCustomers = customers.value,
+                        existingServices = services.value,
+                        existingTransactions = transactions.value,
+                        existingExpenses = expenses.value,
+                    ).getOrThrow()
+                }
+                .onSuccess { summaryMsg ->
+                    SoundEffectUtil.playSettingsSaved(context)
+                    val stamp = "${BusinessRules.todayDateStr()} ${BusinessRules.currentTimeStr()} WIB"
+                    _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
+                    _sheetsStatusMessage.value = summaryMsg
+                    repository.saveAppSettings(appSettings.value.copy(lastBackupAt = stamp))
+                    _snackbarMessage.tryEmit(summaryMsg)
+                }
+                .onFailure { err ->
+                    handleSheetsFailure(err, "Gagal menarik data dari Google Sheets.")
+                }
+            _isSyncingSheets.value = false
+        }
+    }
+
+    private fun handleSheetsFailure(err: Throwable, fallback: String, silent: Boolean = false) {
+        if (err is SheetsAuthExpiredException) {
+            sheetsAccessToken = null
+            _sheetsConnected.value = false
+            _sheetsStatusMessage.value = "Izin Google Sheets berakhir — ketuk Hubungkan ulang."
+            if (!silent) _uiError.value = _sheetsStatusMessage.value
+        } else {
+            val msg = err.localizedMessage ?: fallback
+            _sheetsStatusMessage.value = msg
+            if (!silent) _uiError.value = msg
+        }
     }
 
     fun importCustomersFromGoogleSheet(url: String) {
@@ -583,6 +1136,7 @@ class MainViewModel(
             repository.restoreFromBackupJson(jsonContent)
                 .onSuccess { count ->
                     _snackbarMessage.tryEmit("Pemulihan selesai: $count data disinkronkan.")
+                    scheduleAutoSheetsBackup()
                 }
                 .onFailure {
                     _uiError.value = friendlyErrorMessage(it, "Format backup JSON tidak valid atau gagal memulihkan data.")
@@ -593,6 +1147,7 @@ class MainViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        autoBackupJob?.cancel()
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {
@@ -604,9 +1159,10 @@ class MainViewModel(
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val network = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         } catch (_: Exception) {
-            true
+            false
         }
     }
 }
