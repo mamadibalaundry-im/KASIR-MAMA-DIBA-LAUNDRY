@@ -1,0 +1,75 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Soft Blue Serenity Palette
+val NavyDeep = Color(0xFF0F2A4A)
+val NavySoft = Color(0xFF1E3A5F)
+val SkyPrimary = Color(0xFF0284C7)
+val SkyBright = Color(0xFF38BDF8)
+val SkyLight = Color(0xFFE0F2FE)
+val SkyMist = Color(0xFFF0F7FF)
+val IceBorder = Color(0xFFBAE6FD)
+val SlateBorder = Color(0xFFCBD5E1)
+val SlateText = Color(0xFF334155)
+val SlateMuted = Color(0xFF64748B)
+val PureWhite = Color(0xFFFFFFFF)
+
+// Status & Payment Accents
+val PayTunai = Color(0xFF16A34A)
+val PayTunaiBg = Color(0xFFDCFCE7)
+val PayTransfer = Color(0xFF2563EB)
+val PayTransferBg = Color(0xFFDBEAFE)
+val PayQris = Color(0xFF7C3AED)
+val PayQrisBg = Color(0xFFEDE9FE)
+val PayUnpaid = Color(0xFFDC2626)
+val PayUnpaidBg = Color(0xFFFEE2E2)
+
+// Reminder Accents
+val ReminderLate = Color(0xFFDC2626)
+val ReminderLateBg = Color(0xFFFEF2F2)
+val ReminderToday = Color(0xFFD97706)
+val ReminderTodayBg = Color(0xFFFFFBEB)
+val ReminderProcess = Color(0xFF0284C7)
+val ReminderProcessBg = Color(0xFFF0F9FF)
+val ReminderNew = Color(0xFF0D9488)
+val ReminderNewBg = Color(0xFFF0FDFA)
+
+// Expense Soft Blush Pink Accent (Pengeluaran — lembut & manis, tidak merah mencolok)
+val RosePrimary = Color(0xFFC85A7C)
+val RoseDeep = Color(0xFF8C3554)
+val RoseLight = Color(0xFFF7D6E1)
+val RoseMist = Color(0xFFFFF5F8)
+
+// Customers Soft Mint-Teal Theme (Pelanggan)
+val MintPrimary = Color(0xFF0F766E)
+val MintSoft = Color(0xFFCCFBF1)
+val MintMist = Color(0xFFF2FBF9)
+val MintBorder = Color(0xFFB7E4DC)
+
+// History Soft Lavender Theme (Riwayat)
+val HistoryIndigo = Color(0xFF4338CA)
+val HistoryViolet = Color(0xFF6D28D9)
+val HistoryBlue = Color(0xFF3B82F6)
+val HistoryBg = Color(0xFFF6F5FC)
+val HistoryCardBorder = Color(0xFFE0DAF8)
+
+// Midnight Finance - Emerald Gold (Master Laporan)
+val MidnightBg = Color(0xFF060D1A)
+val MidnightSurface = Color(0xFF0F1B2E)
+val MidnightCard = Color(0xFF14243D)
+val MidnightBorder = Color(0xFF243B5E)
+val EmeraldPrimary = Color(0xFF10B981)
+val EmeraldBright = Color(0xFF34D399)
+val EmeraldContainer = Color(0xFF064E3B)
+val GoldPrimary = Color(0xFFF59E0B)
+val GoldBright = Color(0xFFFCD34D)
+val GoldContainer = Color(0xFF78350F)
+val MidnightTextPrimary = Color(0xFFF1F5F9)
+val MidnightTextMuted = Color(0xFF94A3B8)
+
+// Customer Tier Accents (subtle & elegant)
+val TierKing = Color(0xFFD97706)
+val TierQueen = Color(0xFF9333EA)
+val TierPlatinum = Color(0xFF0284C7)
+val TierRegular = Color(0xFF64748B)

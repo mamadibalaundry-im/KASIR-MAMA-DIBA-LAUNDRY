@@ -1,0 +1,343 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Single authorized shared cashier account with verified email check
+    function isAuthorizedCashier() {
+      return isSignedIn() &&
+             request.auth.token.email == 'mamadibalaundry@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- ENTITY VALIDATORS ---
+    function isValidCustomer(data, docId) {
+      return data.customerId is string && data.customerId == docId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.whatsapp is string && data.whatsapp.size() <= 30 &&
+             data.memberNumber is string && data.memberNumber.size() >= 1 && data.memberNumber.size() <= 40 &&
+             data.address is string && data.address.size() <= 250 &&
+             isValidTimestamp(data.registeredAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidService(data, docId) {
+      return data.serviceId is string && data.serviceId == docId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             data.price is int && data.price >= 0 && data.price <= 10000000 &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransaction(data, docId) {
+      return data.transactionId is string && data.transactionId == docId &&
+             data.orderNumber is string && data.orderNumber.matches('^MDL-\\d{6}-\\d{3}$') &&
+             isValidDateStr(data.transactionDate) &&
+             isValidTimeStr(data.transactionTime) &&
+             data.customerId is string && data.customerId.size() >= 1 && data.customerId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+             data.customerWhatsapp is string && data.customerWhatsapp.size() <= 30 &&
+             data.subtotal is int && data.subtotal >= 0 && data.subtotal <= 100000000 &&
+             data.total is int && data.total >= 0 && data.total <= 100000000 &&
+             data.amountPaid is int && data.amountPaid >= 0 && data.amountPaid <= 100000000 &&
+             data.paymentMethod in ['TUNAI', 'TRANSFER', 'QRIS', 'BELUM_BAYAR'] &&
+             data.paymentStatus in ['LUNAS', 'BELUM_LUNAS'] &&
+             isValidDateStr(data.deliveryDate) &&
+             (!('completed' in data) || data.completed is bool) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
+             (!('pieceCount' in data) || (data.pieceCount is int && data.pieceCount >= 0 && data.pieceCount <= 10000)) &&
+             (!('discount' in data) || (data.discount is int && data.discount >= 0 && data.discount <= 100000000)) &&
+             (!('deliveryFee' in data) || (data.deliveryFee is int && data.deliveryFee >= 0 && data.deliveryFee <= 10000000)) &&
+             (!('expressFee' in data) || (data.expressFee is int && data.expressFee >= 0 && data.expressFee <= 10000000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTransactionDetail(data, docId) {
+      return data.detailId is string && data.detailId == docId &&
+             data.transactionId is string && isValidId(data.transactionId) &&
+             data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 64 &&
+             data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 100 &&
+             (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 10000 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 20 &&
+             data.unitPrice is int && data.unitPrice >= 0 && data.unitPrice <= 10000000 &&
+             data.subtotal is int && data.subtotal >= 0 && data.subtotal <= 100000000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidExpense(data, docId) {
+      return data.expenseId is string && data.expenseId == docId &&
+             isValidDateStr(data.date) &&
+             data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
+             (data.quantity is int || data.quantity is float) && data.quantity > 0 && data.quantity <= 100000 &&
+             data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30 &&
+             data.totalPrice is int && data.totalPrice >= 0 && data.totalPrice <= 100000000 &&
+             (!('category' in data) || (data.category is string && data.category.size() <= 40)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCounter(data, dateKey) {
+      return data.dateKey is string && data.dateKey == dateKey &&
+             dateKey.matches('^\\d{6}$') &&
+             data.lastSequence is int && data.lastSequence >= 1 && data.lastSequence <= 999 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidBusinessIdentity(data) {
+      return data.settingKey == 'businessIdentity' &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.slogan is string && data.slogan.size() <= 150 &&
+             data.email is string && data.email.size() <= 120 &&
+             data.whatsapp is string && data.whatsapp.size() <= 30 &&
+             data.address is string && data.address.size() <= 300 &&
+             data.serviceArea is string && data.serviceArea.size() <= 150 &&
+             data.operatingHours is string && data.operatingHours.size() <= 100 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidReceiptSettings(data) {
+      return data.settingKey == 'receiptSettings' &&
+             data.imageReceiptEnabled is bool &&
+             data.textReceiptEnabled is bool &&
+             data.footerMessage is string && data.footerMessage.size() <= 500 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotificationSettings(data) {
+      return data.settingKey == 'notificationSettings' &&
+             data.newOrder is bool &&
+             data.toProcess is bool &&
+             data.dueToday is bool &&
+             data.late is bool &&
+             data.paymentReceived is bool &&
+             data.newExpense is bool &&
+             data.dataSync is bool &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFontSettings(data) {
+      return data.settingKey == 'fontSettings' &&
+             data.fontSize in ['KECIL', 'NORMAL', 'BESAR', 'EKSTRA_BESAR'] &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAppSettings(data) {
+      return data.settingKey == 'appSettings' &&
+             data.defaultDeliveryDays is int && data.defaultDeliveryDays >= 0 && data.defaultDeliveryDays <= 14 &&
+             data.showChartByDefault is bool &&
+             data.lastBackupAt is string && data.lastBackupAt.size() <= 60 &&
+             (!('googleSheetUrl' in data) || (data.googleSheetUrl is string && data.googleSheetUrl.size() <= 500)) &&
+             (!('enableOrderNotesAndPieces' in data) || data.enableOrderNotesAndPieces is bool) &&
+             (!('enableQuickWaMessages' in data) || data.enableQuickWaMessages is bool) &&
+             (!('enableFullOrderEdit' in data) || data.enableFullOrderEdit is bool) &&
+             (!('enableReceivablesAndDp' in data) || data.enableReceivablesAndDp is bool) &&
+             (!('enableDiscountDeliveryExpress' in data) || data.enableDiscountDeliveryExpress is bool) &&
+             (!('enableExpenseCategories' in data) || data.enableExpenseCategories is bool) &&
+             (!('enableSyncIndicatorAndRefresh' in data) || data.enableSyncIndicatorAndRefresh is bool) &&
+             (!('enableSixSheetExport' in data) || data.enableSixSheetExport is bool) &&
+             (!('enableThermalPrinter' in data) || data.enableThermalPrinter is bool) &&
+             (!('enableDuplicateGuard' in data) || data.enableDuplicateGuard is bool) &&
+             (!('printerWidthMm' in data) || (data.printerWidthMm in [58, 80])) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSetting(data, settingId) {
+      return (settingId == 'businessIdentity' &&
+              data.keys().hasAll(['settingKey', 'name', 'slogan', 'email', 'whatsapp', 'address', 'serviceArea', 'operatingHours', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'name', 'slogan', 'email', 'whatsapp', 'address', 'serviceArea', 'operatingHours', 'updatedAt']) &&
+              isValidBusinessIdentity(data)) ||
+             (settingId == 'receiptSettings' &&
+              data.keys().hasAll(['settingKey', 'imageReceiptEnabled', 'textReceiptEnabled', 'footerMessage', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'imageReceiptEnabled', 'textReceiptEnabled', 'footerMessage', 'updatedAt']) &&
+              isValidReceiptSettings(data)) ||
+             (settingId == 'notificationSettings' &&
+              data.keys().hasAll(['settingKey', 'newOrder', 'toProcess', 'dueToday', 'late', 'paymentReceived', 'newExpense', 'dataSync', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'newOrder', 'toProcess', 'dueToday', 'late', 'paymentReceived', 'newExpense', 'dataSync', 'updatedAt']) &&
+              isValidNotificationSettings(data)) ||
+             (settingId == 'fontSettings' &&
+              data.keys().hasAll(['settingKey', 'fontSize', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'fontSize', 'updatedAt']) &&
+              isValidFontSettings(data)) ||
+             (settingId == 'appSettings' &&
+              data.keys().hasAll(['settingKey', 'defaultDeliveryDays', 'showChartByDefault', 'lastBackupAt', 'updatedAt']) &&
+              data.keys().hasOnly([
+                'settingKey', 'defaultDeliveryDays', 'showChartByDefault', 'lastBackupAt', 'googleSheetUrl',
+                'enableOrderNotesAndPieces', 'enableQuickWaMessages', 'enableFullOrderEdit',
+                'enableReceivablesAndDp', 'enableDiscountDeliveryExpress', 'enableExpenseCategories',
+                'enableSyncIndicatorAndRefresh', 'enableSixSheetExport', 'enableThermalPrinter',
+                'enableDuplicateGuard', 'printerWidthMm', 'updatedAt'
+              ]) &&
+              isValidAppSettings(data));
+    }
+
+    // --- COLLECTIONS ---
+
+    match /customers/{customerId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(customerId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(customerId) &&
+                       incoming().keys().hasAll(['customerId', 'name', 'whatsapp', 'memberNumber', 'address', 'registeredAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['customerId', 'name', 'whatsapp', 'memberNumber', 'address', 'registeredAt', 'updatedAt']) &&
+                       isValidCustomer(incoming(), customerId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(customerId) &&
+                       isValidCustomer(incoming(), customerId) &&
+                       incoming().customerId == existing().customerId &&
+                       incoming().registeredAt == existing().registeredAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'memberNumber', 'address', 'updatedAt']);
+      allow delete: if isAuthorizedCashier() && isValidId(customerId);
+    }
+
+    match /services/{serviceId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(serviceId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(serviceId) &&
+                       incoming().keys().hasAll(['serviceId', 'name', 'unit', 'price', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['serviceId', 'name', 'unit', 'price', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidService(incoming(), serviceId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(serviceId) &&
+                       isValidService(incoming(), serviceId) &&
+                       incoming().serviceId == existing().serviceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'unit', 'price', 'active', 'updatedAt']);
+      allow delete: if isAuthorizedCashier() && isValidId(serviceId);
+    }
+
+    match /transactions/{transactionId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(transactionId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(transactionId) &&
+                       incoming().keys().hasAll([
+                         'transactionId', 'orderNumber', 'transactionDate', 'transactionTime',
+                         'customerId', 'customerName', 'customerWhatsapp', 'subtotal', 'total',
+                         'amountPaid', 'paymentMethod', 'paymentStatus', 'deliveryDate',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'transactionId', 'orderNumber', 'transactionDate', 'transactionTime',
+                         'customerId', 'customerName', 'customerWhatsapp', 'subtotal', 'total',
+                         'amountPaid', 'paymentMethod', 'paymentStatus', 'deliveryDate',
+                         'completed', 'notes', 'pieceCount', 'discount', 'deliveryFee', 'expressFee',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidTransaction(incoming(), transactionId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(transactionId) &&
+                       isValidTransaction(incoming(), transactionId) &&
+                       incoming().transactionId == existing().transactionId &&
+                       incoming().orderNumber == existing().orderNumber &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'customerName', 'customerWhatsapp', 'subtotal', 'total', 'amountPaid',
+                         'paymentMethod', 'paymentStatus', 'deliveryDate', 'completed',
+                         'notes', 'pieceCount', 'discount', 'deliveryFee', 'expressFee', 'updatedAt'
+                       ]);
+      allow delete: if isAuthorizedCashier() && isValidId(transactionId);
+    }
+
+    match /transactionDetails/{detailId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(detailId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(detailId) &&
+                       incoming().keys().hasAll([
+                         'detailId', 'transactionId', 'serviceId', 'serviceName',
+                         'quantity', 'unit', 'unitPrice', 'subtotal', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'detailId', 'transactionId', 'serviceId', 'serviceName',
+                         'quantity', 'unit', 'unitPrice', 'subtotal', 'createdAt'
+                       ]) &&
+                       isValidTransactionDetail(incoming(), detailId) &&
+                       existsAfter(/databases/$(database)/documents/transactions/$(incoming().transactionId));
+      allow update: if false;
+      allow delete: if isAuthorizedCashier() && isValidId(detailId);
+    }
+
+    match /expenses/{expenseId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(expenseId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(expenseId) &&
+                       incoming().keys().hasAll(['expenseId', 'date', 'itemName', 'quantity', 'unit', 'totalPrice', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['expenseId', 'date', 'itemName', 'quantity', 'unit', 'totalPrice', 'category', 'createdAt', 'updatedAt']) &&
+                       isValidExpense(incoming(), expenseId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(expenseId) &&
+                       isValidExpense(incoming(), expenseId) &&
+                       incoming().expenseId == existing().expenseId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['date', 'itemName', 'quantity', 'unit', 'totalPrice', 'category', 'updatedAt']);
+      allow delete: if isAuthorizedCashier() && isValidId(expenseId);
+    }
+
+    match /settings/{settingId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(settingId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(settingId) &&
+                       isValidSetting(incoming(), settingId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(settingId) &&
+                       isValidSetting(incoming(), settingId) &&
+                       incoming().settingKey == existing().settingKey;
+      allow delete: if false;
+    }
+
+    match /counters/{dateKey} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(dateKey);
+      allow create: if isAuthorizedCashier() &&
+                       incoming().keys().hasAll(['dateKey', 'lastSequence', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['dateKey', 'lastSequence', 'updatedAt']) &&
+                       isValidCounter(incoming(), dateKey) &&
+                       incoming().lastSequence == 1;
+      allow update: if isAuthorizedCashier() &&
+                       isValidCounter(incoming(), dateKey) &&
+                       incoming().dateKey == existing().dateKey &&
+                       incoming().lastSequence == existing().lastSequence + 1 &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastSequence', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

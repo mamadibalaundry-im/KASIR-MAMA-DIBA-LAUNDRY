@@ -1,0 +1,145 @@
+{
+  "entities": {
+    "Customer": {
+      "title": "Customer",
+      "description": "Data pelanggan Mama Diba Laundry",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "description": "Unique customer ID matching document ID" },
+        "name": { "type": "string", "description": "Nama lengkap pelanggan" },
+        "whatsapp": { "type": "string", "description": "Nomor WhatsApp pelanggan" },
+        "memberNumber": { "type": "string", "description": "Nomor member unik" },
+        "address": { "type": "string", "description": "Alamat pelanggan" },
+        "registeredAt": { "type": "string", "format": "date-time", "description": "Server timestamp pendaftaran (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan terakhir" }
+      },
+      "required": ["customerId", "name", "whatsapp", "memberNumber", "address", "registeredAt", "updatedAt"]
+    },
+    "LaundryService": {
+      "title": "LaundryService",
+      "description": "Layanan dan harga laundry",
+      "type": "object",
+      "properties": {
+        "serviceId": { "type": "string", "description": "ID layanan (e.g. L001)" },
+        "name": { "type": "string", "description": "Nama layanan" },
+        "unit": { "type": "string", "description": "Satuan (KG, PCS, dll)" },
+        "price": { "type": "integer", "description": "Harga satuan dalam Rupiah" },
+        "active": { "type": "boolean", "description": "Status aktif layanan" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembuatan" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp pembaruan" }
+      },
+      "required": ["serviceId", "name", "unit", "price", "active", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Transaksi pesanan laundry",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string" },
+        "orderNumber": { "type": "string", "description": "Format MDL-YYMMDD-XXX" },
+        "transactionDate": { "type": "string", "description": "Format YYYY-MM-DD (WIB)" },
+        "transactionTime": { "type": "string", "description": "Format HH:mm (WIB)" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerWhatsapp": { "type": "string" },
+        "subtotal": { "type": "integer", "description": "Subtotal sebelum pembulatan" },
+        "total": { "type": "integer", "description": "Total setelah pembulatan ribuan" },
+        "amountPaid": { "type": "integer", "description": "Nominal pembayaran yang benar-benar diterima" },
+        "paymentMethod": { "type": "string", "enum": ["TUNAI", "TRANSFER", "QRIS", "BELUM_BAYAR"] },
+        "paymentStatus": { "type": "string", "enum": ["LUNAS", "BELUM_LUNAS"] },
+        "deliveryDate": { "type": "string", "description": "Target tanggal kirim YYYY-MM-DD" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": [
+        "transactionId", "orderNumber", "transactionDate", "transactionTime",
+        "customerId", "customerName", "customerWhatsapp", "subtotal", "total",
+        "amountPaid", "paymentMethod", "paymentStatus", "deliveryDate", "createdAt", "updatedAt"
+      ]
+    },
+    "TransactionDetail": {
+      "title": "TransactionDetail",
+      "description": "Item detail per transaksi",
+      "type": "object",
+      "properties": {
+        "detailId": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "serviceId": { "type": "string" },
+        "serviceName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string" },
+        "unitPrice": { "type": "integer" },
+        "subtotal": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["detailId", "transactionId", "serviceId", "serviceName", "quantity", "unit", "unitPrice", "subtotal", "createdAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Pengeluaran operasional laundry",
+      "type": "object",
+      "properties": {
+        "expenseId": { "type": "string" },
+        "date": { "type": "string", "description": "Format YYYY-MM-DD" },
+        "itemName": { "type": "string" },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string" },
+        "totalPrice": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["expenseId", "date", "itemName", "quantity", "unit", "totalPrice", "createdAt", "updatedAt"]
+    },
+    "SettingDocument": {
+      "title": "SettingDocument",
+      "description": "Pengaturan aplikasi Mama Diba Laundry",
+      "type": "object",
+      "properties": {
+        "settingKey": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settingKey", "updatedAt"]
+    },
+    "OrderCounter": {
+      "title": "OrderCounter",
+      "description": "Penghitung nomor urut order harian (WIB)",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "description": "Format YYMMDD" },
+        "lastSequence": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "lastSequence", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Koleksi pelanggan bersama Mama Diba Laundry"
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/LaundryService" },
+      "description": "Daftar layanan dan harga"
+    },
+    "/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Transaksi pesanan"
+    },
+    "/transactionDetails/{detailId}": {
+      "schema": { "$ref": "#/entities/TransactionDetail" },
+      "description": "Detail item setiap transaksi"
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Catatan pengeluaran operasional"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SettingDocument" },
+      "description": "Konfigurasi identitas, nota, notifikasi, font, dan aplikasi"
+    },
+    "/counters/{dateKey}": {
+      "schema": { "$ref": "#/entities/OrderCounter" },
+      "description": "Counter nomor urut harian atomik MDL-YYMMDD-XXX"
+    }
+  }
+}

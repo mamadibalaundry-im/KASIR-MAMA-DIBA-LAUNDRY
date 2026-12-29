@@ -1,0 +1,6 @@
+{
+  "name": "Mama Diba Laundry",
+  "description": "Sistem kasir digital operasional untuk Mama Diba Laundry dengan autentikasi Google, database Firestore real-time, nota WhatsApp, dan laporan keuangan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

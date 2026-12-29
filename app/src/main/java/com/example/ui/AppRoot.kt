@@ -1,0 +1,605 @@
+package com.example.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AddShoppingCart
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.R
+import com.example.data.AUTHORIZED_EMAIL
+import com.example.data.FontSizeOption
+import com.example.data.LaundryTransaction
+import com.example.data.MamaDibaRepository
+import com.example.data.signOutUser
+import com.example.ui.components.EditOrderDialog
+import com.example.ui.components.FloatingLaundryBubbles
+import com.example.ui.components.ReceiptPreviewDialog
+import com.example.ui.components.TransactionDetailDialog
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CustomersScreen
+import com.example.ui.screens.ExpensesScreen
+import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.MoreScreen
+import com.example.ui.screens.PinLockScreen
+import com.example.ui.screens.ReportsScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TransactionScreen
+import com.example.ui.screens.UnauthorizedAccountScreen
+import com.example.util.PinLockUtil
+import com.example.ui.theme.MamaDibaTheme
+import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.PayUnpaid
+import com.example.ui.theme.PayUnpaidBg
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.SkyLight
+import com.example.ui.theme.SkyMist
+import com.example.ui.theme.SkyPrimary
+import com.example.ui.viewmodel.MainViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+
+enum class MainDestination(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+) {
+    HOME("Beranda", Icons.Filled.Home, Icons.Outlined.Home),
+    TRANSAKSI("Transaksi", Icons.Filled.AddShoppingCart, Icons.Outlined.AddShoppingCart),
+    PENGELUARAN("Pengeluaran", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    RIWAYAT("Riwayat", Icons.Filled.History, Icons.Outlined.History),
+    LAINNYA("Lainnya", Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz),
+    PELANGGAN("Pelanggan", Icons.Filled.People, Icons.Outlined.People),
+    LAPORAN("Laporan", Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz),
+    PENGATURAN("Pengaturan", Icons.Filled.MoreHoriz, Icons.Outlined.MoreHoriz),
+}
+
+private val primaryTabs = listOf(
+    MainDestination.HOME,
+    MainDestination.TRANSAKSI,
+    MainDestination.PENGELUARAN,
+    MainDestination.RIWAYAT,
+    MainDestination.LAINNYA,
+)
+
+@Composable
+fun AppRoot() {
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    val user = currentUser
+    when {
+        user == null -> {
+            MamaDibaTheme {
+                AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+            }
+        }
+        !user.email.equals(AUTHORIZED_EMAIL, ignoreCase = true) -> {
+            MamaDibaTheme {
+                UnauthorizedAccountScreen(
+                    currentEmail = user.email ?: "(tidak diketahui)",
+                    onSignOut = {
+                        signOutUser(credentialManager, scope) {
+                            currentUser = null
+                        }
+                    },
+                )
+            }
+        }
+        else -> {
+            val uid = user.uid
+            key(uid) {
+                val vm: MainViewModel = viewModel(
+                    key = uid,
+                    factory = viewModelFactory {
+                        initializer {
+                            val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
+                            val dbId = app.getString(R.string.firestore_database_id)
+                            val db = FirebaseFirestore.getInstance(dbId)
+                            MainViewModel(MamaDibaRepository(db), app)
+                        }
+                    }
+                )
+                val identity by vm.businessIdentity.collectAsStateWithLifecycle()
+                var isUnlocked by remember(uid) { mutableStateOf(!PinLockUtil.isPinEnabled(context)) }
+                var stoppedAtMs by remember(uid) { mutableStateOf(0L) }
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_STOP -> {
+                                stoppedAtMs = System.currentTimeMillis()
+                            }
+                            Lifecycle.Event.ON_START -> {
+                                val awayMs = if (stoppedAtMs > 0L) System.currentTimeMillis() - stoppedAtMs else 0L
+                                if (PinLockUtil.isPinEnabled(context) && awayMs > 10_000L) {
+                                    isUnlocked = false
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                if (PinLockUtil.isPinEnabled(context) && !isUnlocked) {
+                    MamaDibaTheme {
+                        PinLockScreen(
+                            businessName = identity.name,
+                            onUnlockSuccess = { isUnlocked = true },
+                            onForgotPinSignOut = {
+                                signOutUser(credentialManager, scope) {
+                                    currentUser = null
+                                }
+                            },
+                        )
+                    }
+                } else {
+                    AuthenticatedShell(
+                        viewModel = vm,
+                        onSignOut = {
+                            signOutUser(credentialManager, scope) {
+                                currentUser = null
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedShell(
+    viewModel: MainViewModel,
+    onSignOut: () -> Unit,
+) {
+    val fontSettings by viewModel.fontSettings.collectAsStateWithLifecycle()
+    val fontOption = FontSizeOption.fromKey(fontSettings.fontSize)
+
+    val customers by viewModel.customers.collectAsStateWithLifecycle()
+    val services by viewModel.services.collectAsStateWithLifecycle()
+    val transactions by viewModel.transactions.collectAsStateWithLifecycle()
+    val details by viewModel.transactionDetails.collectAsStateWithLifecycle()
+    val expenses by viewModel.expenses.collectAsStateWithLifecycle()
+    val identity by viewModel.businessIdentity.collectAsStateWithLifecycle()
+    val receiptSettings by viewModel.receiptSettings.collectAsStateWithLifecycle()
+    val notificationSettings by viewModel.notificationSettings.collectAsStateWithLifecycle()
+    val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val soundEffectsEnabled by viewModel.soundEffectsEnabled.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val lastSyncTime by viewModel.lastSyncTime.collectAsStateWithLifecycle()
+    val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
+    val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val pendingWritesCount by viewModel.pendingWritesCount.collectAsStateWithLifecycle()
+    val uiError by viewModel.uiError.collectAsStateWithLifecycle()
+    val activeReceipt by viewModel.activeReceipt.collectAsStateWithLifecycle()
+
+    var currentDest by remember { mutableStateOf(MainDestination.HOME) }
+    var selectedDetailTxId by remember { mutableStateOf<String?>(null) }
+    var editingOrderTxId by remember { mutableStateOf<String?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val selectedDetailTx = remember(selectedDetailTxId, transactions) {
+        selectedDetailTxId?.let { id -> transactions.firstOrNull { it.transactionId == id } }
+    }
+    val editingOrderTx = remember(editingOrderTxId, transactions) {
+        editingOrderTxId?.let { id -> transactions.firstOrNull { it.transactionId == id } }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.snackbarMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val isSubScreen = currentDest in listOf(
+        MainDestination.PELANGGAN,
+        MainDestination.LAPORAN,
+        MainDestination.PENGATURAN,
+    )
+
+    // Return to HOME on back press from other primary tabs
+    if (currentDest != MainDestination.HOME && !isSubScreen) {
+        BackHandler { currentDest = MainDestination.HOME }
+    }
+
+    MamaDibaTheme(fontScaleMultiplier = fontOption.scale) {
+        selectedDetailTx?.let { tx ->
+            val txDetails = details.filter { it.transactionId == tx.transactionId }
+            TransactionDetailDialog(
+                identity = identity,
+                receiptSettings = receiptSettings,
+                appSettings = appSettings,
+                transaction = tx,
+                details = txDetails,
+                onEditOrder = {
+                    editingOrderTxId = tx.transactionId
+                    selectedDetailTxId = null
+                },
+                onOpenStruk = {
+                    selectedDetailTxId = null
+                    viewModel.openReceipt(tx)
+                },
+                onUpdatePayment = { payMethod ->
+                    viewModel.updatePayment(tx, payMethod)
+                },
+                onDeleteOrder = { toDelete ->
+                    selectedDetailTxId = null
+                    viewModel.deleteTransaction(toDelete)
+                },
+                onDismiss = { selectedDetailTxId = null },
+            )
+        }
+
+        editingOrderTx?.let { tx ->
+            val txDetails = details.filter { it.transactionId == tx.transactionId }
+            EditOrderDialog(
+                transaction = tx,
+                details = txDetails,
+                services = services,
+                appSettings = appSettings,
+                isSaving = isSaving,
+                onSave = { name, wa, items, method, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount ->
+                    viewModel.updateOrder(
+                        existingTx = tx,
+                        customerName = name,
+                        customerWhatsapp = wa,
+                        updatedItems = items,
+                        paymentMethod = method,
+                        deliveryDate = delDate,
+                        notes = notes,
+                        pieceCount = pieceCount,
+                        discount = discount,
+                        deliveryFee = deliveryFee,
+                        expressFee = expressFee,
+                        dpAmount = dpAmount,
+                    ) { updatedTx, _ ->
+                        editingOrderTxId = null
+                        selectedDetailTxId = updatedTx.transactionId
+                    }
+                },
+                onDismiss = { editingOrderTxId = null },
+            )
+        }
+
+        activeReceipt?.let { payload ->
+            ReceiptPreviewDialog(
+                identity = identity,
+                receiptSettings = receiptSettings,
+                transaction = payload.transaction,
+                details = payload.details,
+                onUpdatePayment = { method -> viewModel.updatePayment(payload.transaction, method) },
+                onDismiss = { viewModel.closeReceipt() },
+            )
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SkyMist)) {
+            val isDesktopLayout = maxWidth >= 600.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.navigationBars,
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(snackbarData = data, containerColor = NavyDeep, contentColor = PureWhite)
+                    }
+                },
+                floatingActionButton = {
+                    if (currentDest != MainDestination.TRANSAKSI && !isSubScreen) {
+                        FloatingActionButton(
+                            onClick = { currentDest = MainDestination.TRANSAKSI },
+                            shape = CircleShape,
+                            containerColor = SkyPrimary,
+                            contentColor = PureWhite,
+                            modifier = Modifier.testTag("fab_new_transaction"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Pesanan Baru")
+                        }
+                    }
+                },
+                bottomBar = {
+                    if (!isDesktopLayout && !isSubScreen) {
+                        NavigationBar(
+                            containerColor = PureWhite,
+                            tonalElevation = 6.dp,
+                            windowInsets = WindowInsets.navigationBars,
+                        ) {
+                            primaryTabs.forEach { dest ->
+                                val selected = currentDest == dest
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentDest = dest },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label,
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = dest.label,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = SkyPrimary,
+                                        selectedTextColor = NavyDeep,
+                                        indicatorColor = SkyLight,
+                                    ),
+                                    modifier = Modifier.testTag("nav_${dest.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .statusBarsPadding(),
+                ) {
+                    if (isDesktopLayout && !isSubScreen) {
+                        NavigationRail(
+                            containerColor = PureWhite,
+                            modifier = Modifier.fillMaxHeight(),
+                        ) {
+                            Spacer(Modifier.weight(0.2f))
+                            primaryTabs.forEach { dest ->
+                                val selected = currentDest == dest
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentDest = dest },
+                                    icon = {
+                                        Icon(
+                                            if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label,
+                                        )
+                                    },
+                                    label = { Text(dest.label) },
+                                )
+                            }
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        when (currentDest) {
+                            MainDestination.HOME -> HomeScreen(
+                                identity = identity,
+                                appSettings = appSettings,
+                                transactions = transactions,
+                                transactionDetails = details,
+                                expenses = expenses,
+                                isOnline = isOnline,
+                                lastSyncTime = lastSyncTime,
+                                isDesktopLayout = isDesktopLayout,
+                                pendingWritesCount = pendingWritesCount,
+                                isRefreshing = isRefreshing,
+                                onManualRefresh = { viewModel.manualRefresh() },
+                                onOpenTransaction = { selectedDetailTxId = it.transactionId },
+                                onMarkCompleted = { viewModel.markTransactionCompleted(it) },
+                            )
+                            MainDestination.TRANSAKSI -> TransactionScreen(
+                                identity = identity,
+                                customers = customers,
+                                services = services,
+                                existingTransactions = transactions,
+                                appSettings = appSettings,
+                                isSaving = isSaving,
+                                onSubmitTransaction = { cust, name, wa, addr, items, method, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount, onDone ->
+                                    viewModel.createTransaction(
+                                        selectedCustomer = cust,
+                                        customerName = name,
+                                        customerWhatsapp = wa,
+                                        customerAddress = addr,
+                                        lineItems = items,
+                                        paymentMethod = method,
+                                        deliveryDate = delDate,
+                                        notes = notes,
+                                        pieceCount = pieceCount,
+                                        discount = discount,
+                                        deliveryFee = deliveryFee,
+                                        expressFee = expressFee,
+                                        dpAmount = dpAmount,
+                                    ) { _, _ -> onDone() }
+                                },
+                            )
+                            MainDestination.PENGELUARAN -> ExpensesScreen(
+                                appSettings = appSettings,
+                                expenses = expenses,
+                                isSaving = isSaving,
+                                onSaveExpense = { d, item, qty, unit, total, existingId, category, onDone ->
+                                    viewModel.saveExpense(d, item, qty, unit, total, existingId, category, onDone)
+                                },
+                                onDeleteExpense = { viewModel.deleteExpense(it) },
+                                onBack = null,
+                            )
+                            MainDestination.RIWAYAT -> HistoryScreen(
+                                identity = identity,
+                                appSettings = appSettings,
+                                transactions = transactions,
+                                transactionDetails = details,
+                                onOpenTransaction = { selectedDetailTxId = it.transactionId },
+                            )
+                            MainDestination.LAINNYA -> MoreScreen(
+                                identity = identity,
+                                isOnline = isOnline,
+                                isDesktopLayout = isDesktopLayout,
+                                onOpenCustomers = { currentDest = MainDestination.PELANGGAN },
+                                onOpenReports = { currentDest = MainDestination.LAPORAN },
+                                onOpenSettings = { currentDest = MainDestination.PENGATURAN },
+                                onSignOut = onSignOut,
+                            )
+                            MainDestination.PELANGGAN -> CustomersScreen(
+                                customers = customers,
+                                transactions = transactions,
+                                onSaveCustomer = { n, w, a, existing, onDone ->
+                                    viewModel.saveCustomer(n, w, a, existing) { onDone() }
+                                },
+                                onOpenTransaction = { selectedDetailTxId = it.transactionId },
+                                onBack = { currentDest = MainDestination.LAINNYA },
+                            )
+                            MainDestination.LAPORAN -> ReportsScreen(
+                                identity = identity,
+                                appSettings = appSettings,
+                                customers = customers,
+                                transactions = transactions,
+                                expenses = expenses,
+                                isOnline = isOnline,
+                                onBack = { currentDest = MainDestination.LAINNYA },
+                            )
+                            MainDestination.PENGATURAN -> SettingsScreen(
+                                identity = identity,
+                                receiptSettings = receiptSettings,
+                                notificationSettings = notificationSettings,
+                                fontSettings = fontSettings,
+                                appSettings = appSettings,
+                                services = services,
+                                customers = customers,
+                                transactions = transactions,
+                                details = details,
+                                expenses = expenses,
+                                onSaveIdentity = { viewModel.saveBusinessIdentity(it) },
+                                onSaveReceipt = { viewModel.saveReceiptSettings(it) },
+                                onSaveNotifications = { viewModel.saveNotificationSettings(it) },
+                                onSaveFont = { viewModel.saveFontSettings(it) },
+                                onSaveAppSettings = { viewModel.saveAppSettings(it) },
+                                onSaveService = { id, n, u, p, a -> viewModel.saveService(id, n, u, p, a) },
+                                onSaveGoogleSheetUrl = { viewModel.saveGoogleSheetUrl(it) },
+                                onImportCustomersFromSheet = { viewModel.importCustomersFromGoogleSheet(it) },
+                                onImportServicesFromSheet = { viewModel.importServicesFromGoogleSheet(it) },
+                                isSyncingSheet = isSaving,
+                                onBackupExported = { viewModel.markBackupTimestamp() },
+                                onRestoreBackupJson = { viewModel.restoreBackupJson(it) },
+                                soundEffectsEnabled = soundEffectsEnabled,
+                                onToggleSoundEffects = { viewModel.setSoundEffectsEnabled(it) },
+                                onSignOut = onSignOut,
+                                onBack = { currentDest = MainDestination.LAINNYA },
+                            )
+                        }
+
+                        // Subtle idle floating soap bubbles across all screens (non-interactive)
+                        val bubbleTint = when (currentDest) {
+                            MainDestination.PENGELUARAN -> Color(0xFFF4A9C1)
+                            MainDestination.RIWAYAT -> Color(0xFFA78BFA)
+                            MainDestination.PELANGGAN -> Color(0xFF2DD4BF)
+                            MainDestination.LAPORAN -> Color(0xFF34D399)
+                            MainDestination.LAINNYA -> Color(0xFF94A3B8)
+                            else -> Color(0xFF38BDF8)
+                        }
+                        FloatingLaundryBubbles(tintColor = bubbleTint)
+
+                        // Error Banner overlay if Firestore error occurred
+                        if (!uiError.isNullOrBlank()) {
+                            Surface(
+                                color = PayUnpaidBg,
+                                shape = MaterialTheme.shapes.medium,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = uiError!!,
+                                        color = PayUnpaid,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { viewModel.clearError() }) {
+                                        Text("Tutup", color = PayUnpaid)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
