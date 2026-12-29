@@ -171,14 +171,15 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SkyLight,
+                        shape = RoundedCornerShape(18.dp),
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.dp, IceBorder),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = "Akses aman kasir",
-                            tint = SkyPrimary,
-                            modifier = Modifier.padding(12.dp).size(26.dp),
+                        Image(
+                            painter = painterResource(R.drawable.mama_diba_logo_v2_1798562129833),
+                            contentDescription = "Logo Mama Diba Laundry",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(64.dp),
                         )
                     }
                     Text(
