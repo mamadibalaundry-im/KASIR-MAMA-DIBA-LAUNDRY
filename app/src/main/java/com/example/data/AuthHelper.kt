@@ -112,13 +112,31 @@ fun onGoogleSignInClicked(
                 onAuthError("Tipe kredensial Google tidak dikenali.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val msg = e.errorMessage?.toString().orEmpty()
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: $msg", e)
+            val isConfigError = msg.contains("28444") ||
+                msg.contains("developer", ignoreCase = true) ||
+                msg.contains("config", ignoreCase = true) ||
+                msg.contains("reauth", ignoreCase = true) ||
+                msg.contains("caller", ignoreCase = true) ||
+                msg.contains("sha", ignoreCase = true)
+            if (isConfigError) {
+                onAuthError("Konfigurasi sidik jari SHA-1 aplikasi belum terdaftar di Firebase.\n($msg)")
+            } else {
+                onAuthError(
+                    if (msg.isNotBlank()) "Login Google terhenti: $msg"
+                    else "Login Google dibatalkan atau gagal verifikasi."
+                )
+            }
+        } catch (e: androidx.credentials.exceptions.GetCredentialException) {
+            val msg = e.errorMessage?.toString() ?: e.localizedMessage ?: e.type
+            Log.e("Auth", "Google Sign-In credential error (${e.type}): $msg", e)
+            onAuthError("Gagal login Google: $msg")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Gagal masuk dengan Google.")
+            onAuthError("Gagal masuk dengan Google: ${e.localizedMessage ?: e.javaClass.simpleName}")
         }
     }
 }

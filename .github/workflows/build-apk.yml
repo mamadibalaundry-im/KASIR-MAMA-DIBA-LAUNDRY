@@ -39,11 +39,24 @@ jobs:
           fi
 
       - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          KEYSTORE_SOURCE="unknown"
           if [ ! -s debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            if ! tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+            if tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+              KEYSTORE_SOURCE="repo:debug.keystore.base64"
+            else
               rm -f debug.keystore
               echo "Warning: Could not decode debug.keystore.base64."
+            fi
+          fi
+          if [ ! -s debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            if printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > debug.keystore 2>/dev/null; then
+              KEYSTORE_SOURCE="secret:DEBUG_KEYSTORE_BASE64"
+            else
+              rm -f debug.keystore
+              echo "Warning: Could not decode secret DEBUG_KEYSTORE_BASE64."
             fi
           fi
           if [ -s debug.keystore ]; then
@@ -54,7 +67,24 @@ jobs:
           fi
           if [ ! -s debug.keystore ]; then
             keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="generated-fallback"
           fi
+          SHA1="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA1:' | sed 's/.*SHA1:[[:space:]]*//')"
+          SHA256="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//')"
+          echo "Keystore source: $KEYSTORE_SOURCE"
+          echo "SHA1: $SHA1"
+          echo "SHA256: $SHA256"
+          {
+            echo "### Info Tanda Tangan APK"
+            echo "- Sumber keystore: \`$KEYSTORE_SOURCE\`"
+            echo "- SHA-1: \`$SHA1\`"
+            echo "- SHA-256: \`$SHA256\`"
+            echo "- SHA-1 terdaftar di google-services.json: \`40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D\`"
+            if [ "$SHA1" != "40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D" ]; then
+              echo ""
+              echo "> **PERHATIAN:** SHA-1 tidak cocok! Tambahkan SHA-1 di atas ke Firebase Project Settings -> Your Android App agar Login Google berfungsi."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare google-services.json
         env:
