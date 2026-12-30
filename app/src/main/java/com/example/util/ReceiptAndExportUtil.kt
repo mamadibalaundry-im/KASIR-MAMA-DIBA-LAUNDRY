@@ -73,6 +73,49 @@ object ReceiptAndExportUtil {
     }
 
     /**
+     * Shares receipt text + optional scale photo directly to WhatsApp via ACTION_SEND.
+     * Falls back cleanly to standard WhatsApp Click to Chat when no photo is attached.
+     */
+    fun openWhatsAppReceiptWithOptionalPhoto(
+        context: Context,
+        phoneRaw: String,
+        message: String,
+        photoUri: Uri?,
+    ) {
+        if (photoUri == null) {
+            openWhatsAppReceipt(context, phoneRaw, message)
+            return
+        }
+        AppLocalPrefs.grantReadToWhatsApp(context, photoUri)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_STREAM, photoUri)
+            putExtra(Intent.EXTRA_TEXT, message)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage("com.whatsapp")
+        }
+        try {
+            context.startActivity(sendIntent)
+        } catch (_: Exception) {
+            val chooser = Intent(Intent.ACTION_SEND).apply {
+                type = "image/*"
+                putExtra(Intent.EXTRA_STREAM, photoUri)
+                putExtra(Intent.EXTRA_TEXT, message)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            try {
+                context.startActivity(
+                    Intent.createChooser(chooser, "Kirim Foto Timbangan & Nota")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Exception) {
+                openWhatsAppReceipt(context, phoneRaw, message)
+            }
+        }
+    }
+
+    /**
      * Generates a crisp PNG receipt bitmap for sharing via FileProvider.
      */
     fun generateReceiptBitmap(
@@ -80,6 +123,7 @@ object ReceiptAndExportUtil {
         receiptSettings: ReceiptSettings,
         tx: LaundryTransaction,
         details: List<TransactionDetail>,
+        masterConfig: ReceiptMasterConfig = ReceiptMasterConfig(),
     ): Bitmap {
         val width = 820
         val lineHeight = 36f
@@ -117,9 +161,16 @@ object ReceiptAndExportUtil {
         }
 
         val cx = width / 2f
-        canvas.drawText(identity.name.uppercase(), cx, 98f, titlePaint)
+        val titleText = masterConfig.headerTitle.trim().ifBlank { identity.name }.uppercase()
+        canvas.drawText(titleText, cx, 98f, titlePaint)
         canvas.drawText(identity.slogan, cx, 136f, sloganPaint)
-        canvas.drawText("WA: ${identity.whatsapp} • ${identity.operatingHours}", cx, 174f, subHeaderPaint)
+        val subParts = buildList {
+            if (masterConfig.showWhatsapp && identity.whatsapp.isNotBlank()) add("WA: ${identity.whatsapp}")
+            if (masterConfig.showHours && identity.operatingHours.isNotBlank()) add(identity.operatingHours)
+        }
+        if (subParts.isNotEmpty()) {
+            canvas.drawText(subParts.joinToString(" • "), cx, 174f, subHeaderPaint)
+        }
 
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64748B")
@@ -146,14 +197,21 @@ object ReceiptAndExportUtil {
             y += lineHeight
         }
 
+        val dueInfo = BusinessRules.calculateDueDateInfo(tx, details)
+        val estLabel = masterConfig.estimateLabel.trim().ifBlank { "Estimasi Selesai" }
         drawRow("No. Order", tx.orderNumber)
-        drawRow("Tanggal", "${BusinessRules.formatReadableDate(tx.transactionDate)} ${tx.transactionTime} WIB")
-        drawRow("Target Kirim", BusinessRules.formatReadableDate(tx.deliveryDate))
+        drawRow("Masuk", BusinessRules.formatReadableDate(tx.transactionDate))
+        drawRow("Layanan", "${dueInfo.speed.label} (${dueInfo.estimateDayLabel})")
+        drawRow(estLabel, BusinessRules.formatReadableDate(dueInfo.dueDateStr))
         drawRow("Pelanggan", tx.customerName)
         if (tx.customerWhatsapp.isNotBlank()) drawRow("WhatsApp", tx.customerWhatsapp)
         if (tx.pieceCount > 0L) drawRow("Jumlah Potong", "${tx.pieceCount} pcs")
-        if (tx.notes.isNotBlank()) {
-            drawRow("Catatan", tx.notes.take(40))
+        val cleanNotes = BusinessRules.cleanDisplayNotes(tx.notes)
+        if (cleanNotes.isNotBlank()) {
+            drawRow("Catatan", cleanNotes.take(40))
+        }
+        if (masterConfig.headerNote.isNotBlank()) {
+            drawRow("Info", masterConfig.headerNote.take(42))
         }
 
         y += 10f
@@ -183,17 +241,12 @@ object ReceiptAndExportUtil {
         y += 40f
 
         val hasAdj = tx.discount > 0L || tx.deliveryFee > 0L || tx.expressFee > 0L
-        if (hasAdj || tx.subtotal != tx.total) {
+        if (hasAdj) {
             drawRow("Subtotal", BusinessRules.formatRupiah(tx.subtotal))
         }
         if (tx.discount > 0L) drawRow("Diskon", "-${BusinessRules.formatRupiah(tx.discount)}")
         if (tx.deliveryFee > 0L) drawRow("Ongkir Antar-Jemput", "+${BusinessRules.formatRupiah(tx.deliveryFee)}")
         if (tx.expressFee > 0L) drawRow("Biaya Express", "+${BusinessRules.formatRupiah(tx.expressFee)}")
-        val adjusted = (tx.subtotal - tx.discount + tx.deliveryFee + tx.expressFee).coerceAtLeast(0L)
-        if (adjusted != tx.total) {
-            val diff = tx.total - adjusted
-            drawRow("Pembulatan", if (diff >= 0) "+${BusinessRules.formatRupiah(diff)}" else BusinessRules.formatRupiah(diff))
-        }
 
         val totalBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E0F2FE") }
         canvas.drawRoundRect(RectF(leftX - 12f, y - 34f, rightX + 12f, y + 26f), 14f, 14f, totalBg)
@@ -228,18 +281,22 @@ object ReceiptAndExportUtil {
             textSize = 20f
             textAlign = Paint.Align.CENTER
         }
-        wrapText(receiptSettings.footerMessage, 54).take(4).forEach { line ->
-            canvas.drawText(line, cx, y, footerPaint)
-            y += 28f
+        if (masterConfig.showFooter && receiptSettings.footerMessage.isNotBlank()) {
+            wrapText(receiptSettings.footerMessage, 54).take(4).forEach { line ->
+                canvas.drawText(line, cx, y, footerPaint)
+                y += 28f
+            }
+            y += 12f
         }
-        y += 12f
-        val addrPaint = Paint(footerPaint).apply {
-            textSize = 16f
-            color = Color.parseColor("#94A3B8")
-        }
-        wrapText(identity.address, 66).take(2).forEach { line ->
-            canvas.drawText(line, cx, y, addrPaint)
-            y += 22f
+        if (masterConfig.showAddress && identity.address.isNotBlank()) {
+            val addrPaint = Paint(footerPaint).apply {
+                textSize = 16f
+                color = Color.parseColor("#94A3B8")
+            }
+            wrapText(identity.address, 66).take(2).forEach { line ->
+                canvas.drawText(line, cx, y, addrPaint)
+                y += 22f
+            }
         }
 
         val finalHeight = (y + 52f).toInt().coerceIn(500, bitmap.height)

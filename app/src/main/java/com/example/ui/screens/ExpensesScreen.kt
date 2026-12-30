@@ -80,6 +80,7 @@ fun ExpensesScreen(
     onSaveExpense: (date: String, itemName: String, quantity: Double, unit: String, totalPrice: Long, existingId: String?, category: String, onDone: () -> Unit) -> Unit,
     onDeleteExpense: (String) -> Unit,
     onBack: (() -> Unit)? = null,
+    easterEggEnabled: Boolean = true,
 ) {
     if (onBack != null) {
         BackHandler(onBack = onBack)
@@ -88,7 +89,7 @@ fun ExpensesScreen(
 
     var date by remember { mutableStateOf(BusinessRules.todayDateStr()) }
     var itemName by remember { mutableStateOf("") }
-    var qtyInput by remember { mutableStateOf("1") }
+    var qtyInput by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("PCS") }
     var totalPriceInput by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf(EXPENSE_CATEGORIES.first()) }
@@ -110,7 +111,7 @@ fun ExpensesScreen(
     fun resetForm() {
         date = BusinessRules.todayDateStr()
         itemName = ""
-        qtyInput = "1"
+        qtyInput = ""
         unit = "PCS"
         totalPriceInput = ""
         selectedCategory = EXPENSE_CATEGORIES.first()
@@ -192,12 +193,14 @@ fun ExpensesScreen(
         }
 
         // Easter Egg Quote Banner
-        item {
-            EasterEggQuoteBanner(
-                accentColor = RosePrimary,
-                borderColor = RoseLight,
-                sparkleColor = RosePrimary,
-            )
+        if (easterEggEnabled) {
+            item {
+                EasterEggQuoteBanner(
+                    accentColor = RosePrimary,
+                    borderColor = RoseLight,
+                    sparkleColor = RosePrimary,
+                )
+            }
         }
 
         // Form Card
@@ -232,7 +235,8 @@ fun ExpensesScreen(
                     OutlinedTextField(
                         value = itemName,
                         onValueChange = { itemName = it; validationMsg = null },
-                        label = { Text("Nama Barang / Keperluan") },
+                        label = { Text("Keterangan / Nama Barang (Opsional)") },
+                        placeholder = { Text("Kosongkan jika sama dengan kategori") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("expense_item_input"),
                     )
@@ -267,6 +271,7 @@ fun ExpensesScreen(
                             value = qtyInput,
                             onValueChange = { qtyInput = it.replace(',', '.') },
                             label = { Text("Jumlah") },
+                            placeholder = { Text("Contoh: 1") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("expense_qty_input"),
@@ -295,22 +300,23 @@ fun ExpensesScreen(
 
                     Button(
                         onClick = {
+                            val resolvedCategory = if (appSettings.enableExpenseCategories) selectedCategory else "Lainnya"
+                            val resolvedName = itemName.trim().ifBlank { resolvedCategory }
                             val qty = qtyInput.toDoubleOrNull() ?: 0.0
                             val price = totalPriceInput.toLongOrNull() ?: -1L
                             when {
-                                itemName.isBlank() -> validationMsg = "Nama barang/keperluan wajib diisi."
-                                qty <= 0.0 -> validationMsg = "Jumlah harus lebih dari 0."
+                                qty <= 0.0 -> validationMsg = "Jumlah harus diisi dan lebih dari 0."
                                 unit.isBlank() -> validationMsg = "Satuan wajib diisi."
                                 price < 0L -> validationMsg = "Total harga tidak valid."
                                 else -> {
                                     onSaveExpense(
                                         date,
-                                        itemName,
+                                        resolvedName,
                                         qty,
                                         unit,
                                         price,
                                         editingExpenseId,
-                                        if (appSettings.enableExpenseCategories) selectedCategory else "Lainnya",
+                                        resolvedCategory,
                                     ) {
                                         resetForm()
                                     }

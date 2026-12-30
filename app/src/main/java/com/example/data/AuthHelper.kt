@@ -28,7 +28,10 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
-private const val REGISTERED_SHA1 = "40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D"
+private val REGISTERED_SHA1_SET = setOf(
+    "40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D",
+    "F1:9B:45:34:06:7C:AA:B4:5D:66:B1:AA:F9:CD:20:FD:73:87:26:3F",
+)
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -185,7 +188,7 @@ fun onGoogleSignInClicked(
             Log.w("Auth", "Primary GetSignInWithGoogleOption failed ($primaryMsg); checking SHA-1 & trying fallback", primaryErr)
 
             // If installed APK SHA-1 does not match Firebase's registered SHA-1, explain clearly right away
-            if (!installedSha1.isNullOrBlank() && !installedSha1.equals(REGISTERED_SHA1, ignoreCase = true)) {
+            if (!installedSha1.isNullOrBlank() && REGISTERED_SHA1_SET.none { it.equals(installedSha1, ignoreCase = true) }) {
                 onAuthError(
                     "Sidik jari SHA-1 APK ini berbeda dari Firebase.\n\n" +
                         "SHA-1 APK: $installedSha1\n\n" +

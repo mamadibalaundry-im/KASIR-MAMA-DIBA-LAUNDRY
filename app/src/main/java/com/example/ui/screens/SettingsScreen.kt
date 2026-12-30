@@ -11,12 +11,18 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,19 +48,20 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Store
-import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,10 +85,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.AppSettings
@@ -114,13 +123,28 @@ import com.example.util.BackupStatusSnapshot
 import com.example.util.GoogleSheetsApiUtil
 import com.example.util.PinLockUtil
 import com.example.util.ReceiptAndExportUtil
+import com.example.util.ReceiptMasterConfig
 import com.example.util.SoundEffectUtil
 import com.google.android.gms.auth.api.identity.Identity
+
+private enum class SettingsSection {
+    DISPLAY_SOUND,
+    PIN_SECURITY,
+    MASTER_RECEIPT,
+    SERVICES,
+    NOTIFICATIONS,
+    BUSINESS_IDENTITY,
+    EXTRA_FEATURES,
+    GOOGLE_SHEETS,
+    BACKUP_MASTER,
+}
 
 @Composable
 fun SettingsScreen(
     identity: BusinessIdentity,
     receiptSettings: ReceiptSettings,
+    receiptMasterConfig: ReceiptMasterConfig = ReceiptMasterConfig(),
+    onSaveReceiptMasterConfig: (ReceiptMasterConfig) -> Unit = {},
     notificationSettings: NotificationSettings,
     fontSettings: FontSettings,
     appSettings: AppSettings,
@@ -156,11 +180,20 @@ fun SettingsScreen(
     onRestoreBackupJson: (String) -> Unit,
     soundEffectsEnabled: Boolean = true,
     onToggleSoundEffects: (Boolean) -> Unit = {},
+    easterEggEnabled: Boolean = true,
+    onToggleEasterEgg: (Boolean) -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+
+    // Single active accordion sub-menu (all collapsed by default so screen stays calm & neat)
+    var expandedSection by remember { mutableStateOf<SettingsSection?>(null) }
+
+    fun toggleSection(section: SettingsSection) {
+        expandedSection = if (expandedSection == section) null else section
+    }
 
     // Editable Identity state
     var name by remember(identity) { mutableStateOf(identity.name) }
@@ -171,8 +204,17 @@ fun SettingsScreen(
     var area by remember(identity) { mutableStateOf(identity.serviceArea) }
     var hours by remember(identity) { mutableStateOf(identity.operatingHours) }
 
-    // Editable Receipt & Google Sheet state
+    // Editable Master Nota state
+    var headerTitle by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.headerTitle) }
+    var headerNote by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.headerNote) }
+    var estimateLabel by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.estimateLabel) }
+    var showAddress by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.showAddress) }
+    var showWhatsapp by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.showWhatsapp) }
+    var showHours by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.showHours) }
+    var showFooter by remember(receiptMasterConfig) { mutableStateOf(receiptMasterConfig.showFooter) }
     var footerMsg by remember(receiptSettings) { mutableStateOf(receiptSettings.footerMessage) }
+
+    // Editable Google Sheet URL
     var sheetUrl by remember(appSettings.googleSheetUrl) { mutableStateOf(appSettings.googleSheetUrl) }
 
     // Service editor dialog
@@ -184,9 +226,7 @@ fun SettingsScreen(
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var isChangingPin by remember { mutableStateOf(false) }
 
-    // Pending Google Sheets OAuth action across resolution intent
     var pendingSheetsAction by remember { mutableStateOf<String?>(null) }
-
     var showArchiveConfirmDialog by remember { mutableStateOf(false) }
 
     fun dispatchSheetsAction(action: String, token: String) {
@@ -262,7 +302,6 @@ fun SettingsScreen(
         )
     }
 
-    // Notification permission launcher (Android 13+)
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -283,7 +322,6 @@ fun SettingsScreen(
         onSaveNotifications(updater(notificationSettings))
     }
 
-    // Restore JSON picker (zero-permission SAF)
     val restoreLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -388,7 +426,7 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(SkyMist),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 56.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         // Header
         item {
@@ -399,32 +437,104 @@ fun SettingsScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("PENGATURAN", style = MaterialTheme.typography.headlineLarge, color = PureWhite)
-                        Text("Identitas, nota, notifikasi, font, layanan & backup", style = MaterialTheme.typography.bodySmall, color = SkyLight)
+                        Text("Ketuk sub-menu untuk membuka (ringan → lanjutan)", style = MaterialTheme.typography.bodySmall, color = SkyLight)
                     }
                     Icon(Icons.Filled.Settings, contentDescription = null, tint = SkyLight, modifier = Modifier.padding(end = 8.dp).size(26.dp))
                 }
             }
         }
 
-        // Easter Egg Quote Banner
-        item {
-            EasterEggQuoteBanner(
-                accentColor = SkyPrimary,
-                borderColor = IceBorder,
-            )
+        if (easterEggEnabled) {
+            item {
+                EasterEggQuoteBanner(
+                    accentColor = SkyPrimary,
+                    borderColor = IceBorder,
+                )
+            }
         }
 
-        // Kunci PIN Aplikasi (1x Google login + quick 4-digit PIN unlock)
+        // 1. Tampilan, Suara & Easter Egg (Ringan)
         item {
-            SettingsCard(title = "Kunci PIN Aplikasi", icon = Icons.Filled.Lock) {
+            val currentFont = FontSizeOption.fromKey(fontSettings.fontSize)
+            SettingsAccordionCard(
+                title = "Tampilan, Suara & Easter Egg",
+                subtitle = "Font ${currentFont.label} • Suara ${if (soundEffectsEnabled) "ON" else "OFF"} • Animasi ${if (easterEggEnabled) "ON" else "OFF"}",
+                icon = Icons.Filled.Palette,
+                expanded = expandedSection == SettingsSection.DISPLAY_SOUND,
+                onToggle = { toggleSection(SettingsSection.DISPLAY_SOUND) },
+                testTag = "settings_section_display_sound",
+            ) {
+                SwitchSettingRow(
+                    label = "Easter Egg & Animasi Hewan",
+                    subtitle = "Ayat Al-Qur'an, kata mutiara & hewan lucu di latar aplikasi",
+                    checked = easterEggEnabled,
+                    onCheckedChange = onToggleEasterEgg,
+                    switchTestTag = "toggle_easter_egg",
+                )
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow(
+                    label = "Efek Suara Kasir",
+                    subtitle = "Bunyi lembut saat menyimpan transaksi & data",
+                    checked = soundEffectsEnabled,
+                    onCheckedChange = { enabled ->
+                        onToggleSoundEffects(enabled)
+                        if (enabled) SoundEffectUtil.playSettingsSaved(context, force = true)
+                    },
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { SoundEffectUtil.playPaymentIn(context, force = true) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_income_button"),
+                    ) { Text("Tes Pemasukan", maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+                    OutlinedButton(
+                        onClick = { SoundEffectUtil.playOrderCompleted(context, force = true) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_done_button"),
+                    ) { Text("Tes Selesai", maxLines = 1, style = MaterialTheme.typography.labelMedium) }
+                }
+                HorizontalDivider(color = IceBorder)
+                Text("Ukuran Font Seluruh Aplikasi", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = NavyDeep)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        listOf(FontSizeOption.KECIL, FontSizeOption.NORMAL),
+                        listOf(FontSizeOption.BESAR, FontSizeOption.EKSTRA_BESAR),
+                    ).forEach { pair ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { option ->
+                                FilterChip(
+                                    selected = currentFont == option,
+                                    onClick = { onSaveFont(fontSettings.copy(fontSize = option.key)) },
+                                    label = { Text(option.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = SkyPrimary,
+                                        selectedLabelColor = PureWhite,
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("font_option_${option.key.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Keamanan PIN Kasir
+        item {
+            SettingsAccordionCard(
+                title = "Keamanan (PIN Kasir)",
+                subtitle = if (pinEnabled) "Aktif • Kunci saat tutup >5 menit / layar mati" else "Nonaktif",
+                icon = Icons.Filled.Lock,
+                expanded = expandedSection == SettingsSection.PIN_SECURITY,
+                onToggle = { toggleSection(SettingsSection.PIN_SECURITY) },
+                testTag = "settings_section_pin",
+            ) {
                 Text(
-                    text = "Login Google cukup 1 kali di awal untuk keamanan database cloud. Aktifkan PIN 4 angka agar selanjutnya cukup ketuk PIN saat membuka aplikasi.",
+                    text = "Aplikasi tidak langsung mengunci tiap keluar sebentar. PIN hanya diminta bila aplikasi ditutup lebih dari 5 menit atau layar HP dimatikan/dikunci.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateMuted,
                 )
                 SwitchSettingRow(
                     label = "Aktifkan Kunci PIN (4 Angka)",
-                    subtitle = if (pinEnabled) "PIN aktif — aplikasi dikunci saat kembali dibuka" else "Nonaktif — langsung masuk tanpa PIN",
+                    subtitle = if (pinEnabled) "PIN aktif" else "Nonaktif — langsung masuk tanpa PIN",
                     checked = pinEnabled,
                     onCheckedChange = { wantEnable ->
                         if (wantEnable) {
@@ -454,117 +564,59 @@ fun SettingsScreen(
             }
         }
 
-        // Efek Suara & Tes Suara
+        // 3. Master Nota & Struk (Editable!)
         item {
-            SettingsCard(title = "Efek Suara Kasir", icon = Icons.Filled.VolumeUp) {
-                Text(
-                    text = "Suara lembut berbeda untuk setiap momen penting (pemasukan, pesanan baru, selesai, pengeluaran, dan pengaturan).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateMuted,
-                )
-                SwitchSettingRow(
-                    label = "Aktifkan Efek Suara Kasir",
-                    subtitle = "Bunyi lembut otomatis saat menyimpan data & transaksi",
-                    checked = soundEffectsEnabled,
-                    onCheckedChange = { enabled ->
-                        onToggleSoundEffects(enabled)
-                        if (enabled) {
-                            SoundEffectUtil.playSettingsSaved(context, force = true)
-                        }
-                    },
-                )
-                HorizontalDivider(color = IceBorder)
-                Text(
-                    text = "Coba dengarkan suara notifikasi:",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = NavyDeep,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { SoundEffectUtil.playPaymentIn(context, force = true) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_income_button"),
-                    ) {
-                        Text("Tes Pemasukan", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = { SoundEffectUtil.playOrderCompleted(context, force = true) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_done_button"),
-                    ) {
-                        Text("Tes Selesai", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = { SoundEffectUtil.playOrderSaved(context, force = true) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_order_button"),
-                    ) {
-                        Text("Tes Pesanan", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = { SoundEffectUtil.playExpenseSaved(context, force = true) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("test_sound_expense_button"),
-                    ) {
-                        Text("Tes Pengeluaran", maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
-
-        // 1–3. Business Identity
-        item {
-            SettingsCard(title = "Identitas Usaha", icon = Icons.Filled.Store) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Laundry") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = slogan, onValueChange = { slogan = it }, label = { Text("Slogan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Administrasi") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = wa, onValueChange = { wa = it }, label = { Text("Nomor WhatsApp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Alamat") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = area, onValueChange = { area = it }, label = { Text("Area Layanan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = hours, onValueChange = { hours = it }, label = { Text("Jam Operasional") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Button(
-                    onClick = {
-                        onSaveIdentity(
-                            identity.copy(
-                                name = name,
-                                slogan = slogan,
-                                email = email,
-                                whatsapp = wa,
-                                address = address,
-                                serviceArea = area,
-                                operatingHours = hours,
-                            )
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_identity_button"),
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Simpan Identitas Usaha")
-                }
-            }
-        }
-
-        // 4–6. Receipt Settings
-        item {
-            SettingsCard(title = "Pengaturan Nota", icon = Icons.Filled.Receipt) {
+            val sampleTitle = headerTitle.trim().ifBlank { identity.name }.uppercase()
+            val sampleEst = estimateLabel.trim().ifBlank { "Estimasi Selesai" }
+            SettingsAccordionCard(
+                title = "Master Nota & Struk",
+                subtitle = "Header, label $sampleEst & isi struk WA",
+                icon = Icons.Filled.Receipt,
+                expanded = expandedSection == SettingsSection.MASTER_RECEIPT,
+                onToggle = { toggleSection(SettingsSection.MASTER_RECEIPT) },
+                testTag = "settings_section_master_receipt",
+            ) {
                 SwitchSettingRow(
                     label = "Nota Gambar (PNG)",
                     subtitle = "Aktifkan pratinjau & berbagi nota gambar",
                     checked = receiptSettings.imageReceiptEnabled,
                     onCheckedChange = { onSaveReceipt(receiptSettings.copy(imageReceiptEnabled = it)) },
                 )
-                HorizontalDivider(color = IceBorder)
                 SwitchSettingRow(
                     label = "Nota Teks (WhatsApp)",
-                    subtitle = "Aktifkan format nota teks untuk WhatsApp",
+                    subtitle = "Kirim otomatis format teks ke WhatsApp",
                     checked = receiptSettings.textReceiptEnabled,
                     onCheckedChange = { onSaveReceipt(receiptSettings.copy(textReceiptEnabled = it)) },
                 )
+                HorizontalDivider(color = IceBorder)
+                OutlinedTextField(
+                    value = headerTitle,
+                    onValueChange = { headerTitle = it },
+                    label = { Text("Judul Nota (kosong = Nama Usaha)") },
+                    placeholder = { Text(identity.name.uppercase()) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("master_nota_header_input"),
+                )
+                OutlinedTextField(
+                    value = headerNote,
+                    onValueChange = { headerNote = it },
+                    label = { Text("Info Tambahan di Header (Opsional)") },
+                    placeholder = { Text("Contoh: Antar-jemput gratis area sekitar") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("master_nota_info_input"),
+                )
+                OutlinedTextField(
+                    value = estimateLabel,
+                    onValueChange = { estimateLabel = it },
+                    label = { Text("Istilah Waktu Siap") },
+                    placeholder = { Text("Estimasi Selesai") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("master_nota_estimate_label_input"),
+                )
+                SwitchSettingRow("Tampilkan Alamat", "Sertakan alamat usaha di nota", showAddress) { showAddress = it }
+                SwitchSettingRow("Tampilkan WhatsApp", "Sertakan nomor WA toko", showWhatsapp) { showWhatsapp = it }
+                SwitchSettingRow("Tampilkan Jam Buka", "Sertakan jam operasional", showHours) { showHours = it }
+                SwitchSettingRow("Tampilkan Pesan Penutup", "Sertakan ucapan terima kasih", showFooter) { showFooter = it }
                 OutlinedTextField(
                     value = footerMsg,
                     onValueChange = { footerMsg = it },
@@ -572,7 +624,6 @@ fun SettingsScreen(
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                // Compact sample Nota Teks preview
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = SkyMist,
@@ -581,483 +632,73 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "CONTOH NOTA TEKS",
+                            text = "CONTOH HASIL NOTA",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = SkyPrimary,
                         )
+                        val preview = buildString {
+                            appendLine("*$sampleTitle*")
+                            if (showAddress && identity.address.isNotBlank()) appendLine(identity.address)
+                            val c = buildList {
+                                if (showWhatsapp && identity.whatsapp.isNotBlank()) add("WA: ${identity.whatsapp}")
+                                if (showHours && identity.operatingHours.isNotBlank()) add("Jam: ${identity.operatingHours}")
+                            }
+                            if (c.isNotEmpty()) appendLine(c.joinToString(" | "))
+                            if (headerNote.isNotBlank()) appendLine(headerNote.trim())
+                            appendLine("--------------------------------")
+                            appendLine("No. Order : MDL-261230-001")
+                            appendLine("Masuk     : 30 Des 2026")
+                            appendLine("Layanan   : Reguler (3 hari)")
+                            appendLine("$sampleEst : 02 Jan 2027")
+                            appendLine("--------------------------------")
+                            appendLine("Cuci + Setrika · 3 KG")
+                            appendLine("*TOTAL    : Rp 21.000*")
+                            if (showFooter && footerMsg.isNotBlank()) {
+                                appendLine("--------------------------------")
+                                append(footerMsg)
+                            }
+                        }
                         Text(
-                            text = "${identity.name.uppercase()}\n${identity.slogan}\nNo. Order: MDL-261228-001\nCuci + Setrika · 3 KG · Rp21.000\nTotal: Rp21.000 (LUNAS)\n\n${footerMsg.ifBlank { "Terima kasih!" }}",
+                            text = preview.trim(),
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = NavyDeep,
                         )
                     }
                 }
                 Button(
-                    onClick = { onSaveReceipt(receiptSettings.copy(footerMessage = footerMsg)) },
+                    onClick = {
+                        onSaveReceiptMasterConfig(
+                            ReceiptMasterConfig(
+                                headerTitle = headerTitle,
+                                headerNote = headerNote,
+                                estimateLabel = estimateLabel.ifBlank { "Estimasi Selesai" },
+                                showAddress = showAddress,
+                                showWhatsapp = showWhatsapp,
+                                showHours = showHours,
+                                showFooter = showFooter,
+                            )
+                        )
+                        onSaveReceipt(receiptSettings.copy(footerMessage = footerMsg))
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_receipt_button"),
                 ) {
-                    Text("Simpan Pesan Penutup Nota")
-                }
-            }
-        }
-
-        // Link Google Sheets Master
-        item {
-            SettingsCard(title = "Sinkron Google Sheets 2 Arah", icon = Icons.Filled.CloudSync) {
-                // Connection status badge
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (sheetsConnected) PayTunaiBg else SkyMist,
-                    border = BorderStroke(1.dp, if (sheetsConnected) PayTunai.copy(alpha = 0.35f) else IceBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(if (sheetsConnected) PayTunai else SlateMuted)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = if (sheetsConnected) {
-                                        "Sinkron & Backup Otomatis"
-                                    } else if (backupStatus.sheetsNeedsConsent) {
-                                        "Perlu Izin Google 1×"
-                                    } else {
-                                        "Belum terhubung"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = if (sheetsConnected) PayTunai else NavyDeep,
-                                )
-                                AutoStatusPill(
-                                    text = if (sheetsConnected) "OTOMATIS AKTIF" else "IZIN 1×",
-                                    active = sheetsConnected,
-                                )
-                            }
-                            val subtitle = sheetsStatusMessage?.takeIf { it.isNotBlank() }
-                                ?: if (sheetsConnected) {
-                                    "Cukup 1× izin di awal. Semua perubahan transaksi, pelanggan, layanan & pengeluaran langsung sinkron otomatis tanpa diklik."
-                                } else {
-                                    "Ketuk Hubungkan 1 kali saja di awal. Setelah itu Google Sheets, Drive harian & arsip 90 hari berjalan otomatis."
-                                }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SlateMuted,
-                            )
-                        }
-                        if (sheetsConnected) {
-                            Icon(
-                                Icons.Filled.CheckCircle,
-                                contentDescription = "Terhubung",
-                                tint = PayTunai,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
-
-                // 2x2 live sync buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { startSheetsAction("CONNECT") },
-                        enabled = !isSyncingSheets,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (sheetsConnected) PayTunai else SkyPrimary,
-                            contentColor = PureWhite,
-                        ),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("connect_sheets_button"),
-                    ) {
-                        Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isSyncingSheets) "Proses..." else if (sheetsConnected) "Izin Aktif (Ulang)" else "Hubungkan 1×",
-                            maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { startSheetsAction("CREATE_MASTER") },
-                        enabled = !isSyncingSheets,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("create_master_sheet_button"),
-                    ) {
-                        Icon(Icons.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "Buat Sheet Master",
-                            maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { startSheetsAction("PUSH") },
-                        enabled = !isSyncingSheets,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("push_all_sheets_button"),
-                    ) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isSyncingSheets) "Sync..." else "Sinkron Manual",
-                            maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { startSheetsAction("PULL") },
-                        enabled = !isSyncingSheets,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pull_all_sheets_button"),
-                    ) {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (isSyncingSheets) "Sync..." else "Tarik Data Lama",
-                            maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = IceBorder)
-                Text(
-                    text = "Tautkan URL spreadsheet master (6 tab: Pelanggan, Layanan, Transaksi, Detail_Transaksi, Pengeluaran, PETUNJUK) atau ketuk 'Buat Sheet Master' untuk membuat otomatis.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateMuted,
-                )
-                OutlinedTextField(
-                    value = sheetUrl,
-                    onValueChange = { sheetUrl = it },
-                    label = { Text("URL Google Sheets Master") },
-                    placeholder = { Text("https://docs.google.com/spreadsheets/d/...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("google_sheet_url_input"),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { onSaveGoogleSheetUrl(sheetUrl) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_sheet_url_button"),
-                    ) {
-                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Simpan Link", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val trimmed = sheetUrl.trim()
-                            if (trimmed.isBlank()) {
-                                Toast.makeText(context, "Masukkan link Google Sheets terlebih dahulu.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
-                                } catch (_: Exception) {
-                                    Toast.makeText(context, "URL Google Sheet tidak valid.", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_sheet_url_button"),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Buka Sheet", maxLines = 1)
-                    }
-                }
-                HorizontalDivider(color = IceBorder)
-                Text(
-                    text = "Impor non-destruktif (tidak menghapus data Firestore lama). Gunakan URL tab sheet spesifik (dengan parameter #gid=... bila perlu):",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SlateMuted,
-                )
-                Text(
-                    text = "• Pelanggan: Nama Pelanggan, Nomor WA, Nomor Member, Alamat\n• Layanan: ID Layanan, Nama Layanan, Satuan, Harga, Status",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NavyDeep,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            if (sheetUrl.isBlank()) {
-                                Toast.makeText(context, "Isi URL Google Sheet Pelanggan dulu.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                onImportCustomersFromSheet(sheetUrl)
-                            }
-                        },
-                        enabled = !isSyncingSheet,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_customers_sheet_button"),
-                    ) {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isSyncingSheet) "Proses..." else "Impor Pelanggan", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (sheetUrl.isBlank()) {
-                                Toast.makeText(context, "Isi URL Google Sheet Layanan dulu.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                onImportServicesFromSheet(sheetUrl)
-                            }
-                        },
-                        enabled = !isSyncingSheet,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_services_sheet_button"),
-                    ) {
-                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isSyncingSheet) "Proses..." else "Impor Layanan", maxLines = 1)
-                    }
-                }
-                if (appSettings.enableSixSheetExport) {
-                    HorizontalDivider(color = IceBorder)
-                    Text(
-                        text = "Ekspor CSV 6 Sheet Master (sesuai kolom Google Sheets):",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = NavyDeep,
-                    )
-                    val sheetNames = listOf(
-                        "Pelanggan.csv",
-                        "Layanan.csv",
-                        "Transaksi.csv",
-                        "Detail_Transaksi.csv",
-                        "Pengeluaran.csv",
-                        "PETUNJUK.csv",
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        sheetNames.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                pair.forEach { fileName ->
-                                    OutlinedButton(
-                                        onClick = {
-                                            val map = ReceiptAndExportUtil.buildSixSheetCsvMap(
-                                                identity, customers, services, transactions, details, expenses
-                                            )
-                                            val csv = map[fileName].orEmpty()
-                                            ReceiptAndExportUtil.shareExportFile(
-                                                context = context,
-                                                fileName = fileName,
-                                                mimeType = "text/csv",
-                                                content = csv,
-                                                title = "Bagikan $fileName",
-                                            )
-                                            onBackupExported()
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("export_sheet_${fileName.removeSuffix(".csv").lowercase()}"),
-                                    ) {
-                                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(fileName.removeSuffix(".csv"), maxLines = 1, style = MaterialTheme.typography.labelMedium)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Fitur Tambahan — 9 ON/OFF toggles
-        item {
-            SettingsCard(title = "Fitur Tambahan (Aktif / Nonaktif)", icon = Icons.Filled.Tune) {
-                Text(
-                    text = "Pilih fitur yang ingin dipakai. Matikan kapan saja agar tampilan tetap sederhana sesuai kebiasaan kasir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateMuted,
-                )
-                SwitchSettingRow(
-                    "1. Catatan Pesanan",
-                    "Kolom catatan singkat di setiap pesanan",
-                    appSettings.enableOrderNotesAndPieces,
-                ) { onSaveAppSettings(appSettings.copy(enableOrderNotesAndPieces = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "2. Tombol WA Satu Klik",
-                    "Template cepat \"Siap Diambil\" & \"Pengingat Belum Lunas\"",
-                    appSettings.enableQuickWaMessages,
-                ) { onSaveAppSettings(appSettings.copy(enableQuickWaMessages = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "3. Edit Pesanan Lengkap & Hapus",
-                    "Tambah layanan, ubah target kirim, dan batal/hapus transaksi",
-                    appSettings.enableFullOrderEdit,
-                ) { onSaveAppSettings(appSettings.copy(enableFullOrderEdit = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "4. Rekap Piutang & DP",
-                    "Catat DP / bayar sebagian di bawah Total Pesanan",
-                    appSettings.enableReceivablesAndDp,
-                ) { onSaveAppSettings(appSettings.copy(enableReceivablesAndDp = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "5. Kategori Pengeluaran",
-                    "Kelompokkan belanja (Deterjen, Pewangi, Gas, Listrik, dll.)",
-                    appSettings.enableExpenseCategories,
-                ) { onSaveAppSettings(appSettings.copy(enableExpenseCategories = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "6. Status Antrean & Refresh Manual",
-                    "Indikator antrean offline & tombol muat ulang server di Beranda",
-                    appSettings.enableSyncIndicatorAndRefresh,
-                ) { onSaveAppSettings(appSettings.copy(enableSyncIndicatorAndRefresh = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "7. Ekspor CSV 6 Sheet Master",
-                    "Unduh Pelanggan, Layanan, Transaksi, Detail, Pengeluaran, PETUNJUK",
-                    appSettings.enableSixSheetExport,
-                ) { onSaveAppSettings(appSettings.copy(enableSixSheetExport = it)) }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "8. Cetak Struk Thermal Bluetooth",
-                    "Cetak langsung ke printer kasir ESC/POS 58mm / 80mm",
-                    appSettings.enableThermalPrinter,
-                ) { onSaveAppSettings(appSettings.copy(enableThermalPrinter = it)) }
-                if (appSettings.enableThermalPrinter) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        listOf(58L, 80L).forEach { width ->
-                            FilterChip(
-                                selected = appSettings.printerWidthMm == width,
-                                onClick = { onSaveAppSettings(appSettings.copy(printerWidthMm = width)) },
-                                label = { Text("Kertas $width mm") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SkyPrimary,
-                                    selectedLabelColor = PureWhite,
-                                ),
-                                modifier = Modifier.weight(1f).testTag("printer_width_$width"),
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow(
-                    "9. Peringatan Order Ganda",
-                    "Cegah klik ganda nama & nominal sama dalam 10 menit",
-                    appSettings.enableDuplicateGuard,
-                ) { onSaveAppSettings(appSettings.copy(enableDuplicateGuard = it)) }
-            }
-        }
-
-        // 8. Global Font Size
-        item {
-            SettingsCard(title = "Ukuran Font Seluruh Aplikasi", icon = Icons.Filled.TextFields) {
-                Text(
-                    text = "Mengubah ukuran teks di semua halaman tanpa memengaruhi data transaksi.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SlateMuted,
-                )
-                val currentOption = FontSizeOption.fromKey(fontSettings.fontSize)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        listOf(FontSizeOption.KECIL, FontSizeOption.NORMAL),
-                        listOf(FontSizeOption.BESAR, FontSizeOption.EKSTRA_BESAR),
-                    ).forEach { pair ->
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { option ->
-                                FilterChip(
-                                    selected = currentOption == option,
-                                    onClick = { onSaveFont(fontSettings.copy(fontSize = option.key)) },
-                                    label = { Text(option.label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = SkyPrimary,
-                                        selectedLabelColor = PureWhite,
-                                    ),
-                                    modifier = Modifier.weight(1f).testTag("font_option_${option.key.lowercase()}"),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Seven Notification Settings
-        item {
-            SettingsCard(title = "Notifikasi (7 Pengaturan)", icon = Icons.Filled.Notifications) {
-                SwitchSettingRow("Pesanan Baru Masuk", "Notifikasi saat order baru disimpan", notificationSettings.newOrder) { v ->
-                    toggleNotification { it.copy(newOrder = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Pesanan Harus Diproses", "Pengingat pesanan aktif", notificationSettings.toProcess) { v ->
-                    toggleNotification { it.copy(toProcess = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Harus Dikirim Hari Ini", "Pengingat target kirim hari ini", notificationSettings.dueToday) { v ->
-                    toggleNotification { it.copy(dueToday = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Pesanan Terlambat", "Pengingat melewati target kirim", notificationSettings.late) { v ->
-                    toggleNotification { it.copy(late = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Pembayaran Diterima", "Konfirmasi transaksi lunas", notificationSettings.paymentReceived) { v ->
-                    toggleNotification { it.copy(paymentReceived = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Pengeluaran Baru", "Saat belanja operasional dicatat", notificationSettings.newExpense) { v ->
-                    toggleNotification { it.copy(newExpense = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                SwitchSettingRow("Sinkronisasi Data", "Info pembaruan data bersama", notificationSettings.dataSync) { v ->
-                    toggleNotification { it.copy(dataSync = v) }
-                }
-                HorizontalDivider(color = IceBorder)
-                OutlinedButton(
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            val granted = ContextCompat.checkSelfPermission(
-                                context, Manifest.permission.POST_NOTIFICATIONS
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (!granted) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                return@OutlinedButton
-                            }
-                        }
-                        ReceiptAndExportUtil.showCashierNotification(
-                            context = context,
-                            notificationId = 9001,
-                            title = "Uji Notifikasi ${identity.name}",
-                            body = "Notifikasi kasir aktif dan siap mengingatkan pesanan Anda.",
-                        )
-                        Toast.makeText(context, "Notifikasi uji dikirim ke perangkat.", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("test_notification_button"),
-                ) {
-                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Uji Notifikasi Android")
+                    Text("Simpan Master Nota")
                 }
             }
         }
 
-        // 9. Services & Prices Editor
+        // 4. Layanan & Harga
         item {
-            SettingsCard(title = "Layanan & Harga", icon = Icons.Filled.Edit) {
+            SettingsAccordionCard(
+                title = "Layanan & Harga",
+                subtitle = "${services.count { it.active }} layanan aktif dari ${services.size} total",
+                icon = Icons.Filled.Edit,
+                expanded = expandedSection == SettingsSection.SERVICES,
+                onToggle = { toggleSection(SettingsSection.SERVICES) },
+                testTag = "settings_section_services",
+            ) {
                 services.forEach { svc ->
                     Row(
                         modifier = Modifier
@@ -1105,10 +746,402 @@ fun SettingsScreen(
             }
         }
 
-        // 10. Status Data Master & Backup (Firebase 90 Hari, Google Sheets Permanen, Google Drive 02:00 WIB)
+        // 5. Notifikasi (7 Pengaturan)
         item {
-            SettingsCard(title = "Status Data Master & Jadwal Backup", icon = Icons.Filled.Backup) {
-                // Firebase master status
+            val activeNotifs = listOf(
+                notificationSettings.newOrder,
+                notificationSettings.toProcess,
+                notificationSettings.dueToday,
+                notificationSettings.late,
+                notificationSettings.paymentReceived,
+                notificationSettings.newExpense,
+                notificationSettings.dataSync,
+            ).count { it }
+            SettingsAccordionCard(
+                title = "Notifikasi (7 Pengaturan)",
+                subtitle = "$activeNotifs dari 7 notifikasi aktif",
+                icon = Icons.Filled.Notifications,
+                expanded = expandedSection == SettingsSection.NOTIFICATIONS,
+                onToggle = { toggleSection(SettingsSection.NOTIFICATIONS) },
+                testTag = "settings_section_notifications",
+            ) {
+                SwitchSettingRow("Pesanan Baru Masuk", "Notifikasi saat order baru disimpan", notificationSettings.newOrder) { v ->
+                    toggleNotification { it.copy(newOrder = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Pesanan Harus Diproses", "Pengingat pesanan aktif", notificationSettings.toProcess) { v ->
+                    toggleNotification { it.copy(toProcess = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Harus Dikirim Hari Ini", "Pengingat estimasi selesai hari ini", notificationSettings.dueToday) { v ->
+                    toggleNotification { it.copy(dueToday = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Pesanan Terlambat", "Pengingat melewati batas selesai", notificationSettings.late) { v ->
+                    toggleNotification { it.copy(late = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Pembayaran Diterima", "Konfirmasi transaksi lunas", notificationSettings.paymentReceived) { v ->
+                    toggleNotification { it.copy(paymentReceived = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Pengeluaran Baru", "Saat belanja operasional dicatat", notificationSettings.newExpense) { v ->
+                    toggleNotification { it.copy(newExpense = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("Sinkronisasi Data", "Info pembaruan data bersama", notificationSettings.dataSync) { v ->
+                    toggleNotification { it.copy(dataSync = v) }
+                }
+                HorizontalDivider(color = IceBorder)
+                OutlinedButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                return@OutlinedButton
+                            }
+                        }
+                        ReceiptAndExportUtil.showCashierNotification(
+                            context = context,
+                            notificationId = 9001,
+                            title = "Uji Notifikasi ${identity.name}",
+                            body = "Notifikasi kasir aktif dan siap mengingatkan pesanan Anda.",
+                        )
+                        Toast.makeText(context, "Notifikasi uji dikirim ke perangkat.", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("test_notification_button"),
+                ) {
+                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Uji Notifikasi Android")
+                }
+            }
+        }
+
+        // 6. Identitas Usaha
+        item {
+            SettingsAccordionCard(
+                title = "Identitas Usaha",
+                subtitle = "${identity.name} • ${identity.operatingHours}",
+                icon = Icons.Filled.Store,
+                expanded = expandedSection == SettingsSection.BUSINESS_IDENTITY,
+                onToggle = { toggleSection(SettingsSection.BUSINESS_IDENTITY) },
+                testTag = "settings_section_identity",
+            ) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nama Laundry") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = slogan, onValueChange = { slogan = it }, label = { Text("Slogan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Administrasi") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = wa, onValueChange = { wa = it }, label = { Text("Nomor WhatsApp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Alamat") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = area, onValueChange = { area = it }, label = { Text("Area Layanan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = hours, onValueChange = { hours = it }, label = { Text("Jam Operasional") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(
+                    onClick = {
+                        onSaveIdentity(
+                            identity.copy(
+                                name = name,
+                                slogan = slogan,
+                                email = email,
+                                whatsapp = wa,
+                                address = address,
+                                serviceArea = area,
+                                operatingHours = hours,
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("save_identity_button"),
+                ) {
+                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Simpan Identitas Usaha")
+                }
+            }
+        }
+
+        // 7. Fitur Tambahan (Aktif / Nonaktif)
+        item {
+            val activeFeatures = listOf(
+                appSettings.enableOrderNotesAndPieces,
+                appSettings.enableQuickWaMessages,
+                appSettings.enableFullOrderEdit,
+                appSettings.enableReceivablesAndDp,
+                appSettings.enableExpenseCategories,
+                appSettings.enableSyncIndicatorAndRefresh,
+                appSettings.enableSixSheetExport,
+                appSettings.enableThermalPrinter,
+                appSettings.enableDuplicateGuard,
+            ).count { it }
+            SettingsAccordionCard(
+                title = "Fitur Tambahan (Aktif / Nonaktif)",
+                subtitle = "$activeFeatures dari 9 fitur tambahan aktif",
+                icon = Icons.Filled.Tune,
+                expanded = expandedSection == SettingsSection.EXTRA_FEATURES,
+                onToggle = { toggleSection(SettingsSection.EXTRA_FEATURES) },
+                testTag = "settings_section_extra_features",
+            ) {
+                SwitchSettingRow("1. Catatan Pesanan", "Kolom catatan singkat di setiap pesanan", appSettings.enableOrderNotesAndPieces) {
+                    onSaveAppSettings(appSettings.copy(enableOrderNotesAndPieces = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("2. Tombol WA Satu Klik", "Template cepat Siap Diambil & Pengingat", appSettings.enableQuickWaMessages) {
+                    onSaveAppSettings(appSettings.copy(enableQuickWaMessages = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("3. Edit Pesanan Lengkap & Hapus", "Tambah layanan, ubah tanggal, batal/hapus", appSettings.enableFullOrderEdit) {
+                    onSaveAppSettings(appSettings.copy(enableFullOrderEdit = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("4. Rekap Piutang & DP", "Catat DP / bayar sebagian di Total Pesanan", appSettings.enableReceivablesAndDp) {
+                    onSaveAppSettings(appSettings.copy(enableReceivablesAndDp = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("5. Kategori Pengeluaran", "Deterjen, Pewangi, Gas, Listrik, dll.", appSettings.enableExpenseCategories) {
+                    onSaveAppSettings(appSettings.copy(enableExpenseCategories = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("6. Status Antrean & Refresh Manual", "Indikator antrean offline di Beranda", appSettings.enableSyncIndicatorAndRefresh) {
+                    onSaveAppSettings(appSettings.copy(enableSyncIndicatorAndRefresh = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("7. Ekspor CSV 6 Sheet Master", "Unduh 6 tab CSV sesuai Google Sheets", appSettings.enableSixSheetExport) {
+                    onSaveAppSettings(appSettings.copy(enableSixSheetExport = it))
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("8. Cetak Struk Thermal Bluetooth", "Printer kasir ESC/POS 58mm / 80mm", appSettings.enableThermalPrinter) {
+                    onSaveAppSettings(appSettings.copy(enableThermalPrinter = it))
+                }
+                if (appSettings.enableThermalPrinter) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(58L, 80L).forEach { width ->
+                            FilterChip(
+                                selected = appSettings.printerWidthMm == width,
+                                onClick = { onSaveAppSettings(appSettings.copy(printerWidthMm = width)) },
+                                label = { Text("Kertas $width mm") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SkyPrimary,
+                                    selectedLabelColor = PureWhite,
+                                ),
+                                modifier = Modifier.weight(1f).testTag("printer_width_$width"),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = IceBorder)
+                SwitchSettingRow("9. Peringatan Order Ganda", "Cegah klik ganda dalam 10 menit", appSettings.enableDuplicateGuard) {
+                    onSaveAppSettings(appSettings.copy(enableDuplicateGuard = it))
+                }
+            }
+        }
+
+        // 8. Sinkron Google Sheets 2 Arah (Lanjutan)
+        item {
+            SettingsAccordionCard(
+                title = "Sinkron Google Sheets 2 Arah",
+                subtitle = if (sheetsConnected) "Otomatis aktif • Real-time" else "Perlu izin Google 1×",
+                icon = Icons.Filled.CloudSync,
+                expanded = expandedSection == SettingsSection.GOOGLE_SHEETS,
+                onToggle = { toggleSection(SettingsSection.GOOGLE_SHEETS) },
+                testTag = "settings_section_sheets",
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (sheetsConnected) PayTunaiBg else SkyMist,
+                    border = BorderStroke(1.dp, if (sheetsConnected) PayTunai.copy(alpha = 0.35f) else IceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(if (sheetsConnected) PayTunai else SlateMuted)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (sheetsConnected) "Sinkron & Backup Otomatis" else if (backupStatus.sheetsNeedsConsent) "Perlu Izin Google 1×" else "Belum terhubung",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = if (sheetsConnected) PayTunai else NavyDeep,
+                                )
+                                AutoStatusPill(
+                                    text = if (sheetsConnected) "OTOMATIS AKTIF" else "IZIN 1×",
+                                    active = sheetsConnected,
+                                )
+                            }
+                            val msg = sheetsStatusMessage?.takeIf { it.isNotBlank() }
+                                ?: if (sheetsConnected) "Semua perubahan otomatis sinkron ke Google Sheets."
+                                else "Ketuk Hubungkan 1× di awal agar semua backup berjalan otomatis."
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = SlateMuted)
+                        }
+                        if (sheetsConnected) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = "Terhubung", tint = PayTunai, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { startSheetsAction("CONNECT") },
+                        enabled = !isSyncingSheets,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (sheetsConnected) PayTunai else SkyPrimary,
+                            contentColor = PureWhite,
+                        ),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("connect_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSyncingSheets) "Proses..." else if (sheetsConnected) "Izin Aktif" else "Hubungkan 1×", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { startSheetsAction("CREATE_MASTER") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("create_master_sheet_button"),
+                    ) {
+                        Icon(Icons.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Buat Sheet Master", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { startSheetsAction("PUSH") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("push_all_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSyncingSheets) "Sync..." else "Sinkron Manual", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { startSheetsAction("PULL") },
+                        enabled = !isSyncingSheets,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pull_all_sheets_button"),
+                    ) {
+                        Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSyncingSheets) "Sync..." else "Tarik Data Lama", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                HorizontalDivider(color = IceBorder)
+                OutlinedTextField(
+                    value = sheetUrl,
+                    onValueChange = { sheetUrl = it },
+                    label = { Text("URL Google Sheets Master") },
+                    placeholder = { Text("https://docs.google.com/spreadsheets/d/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("google_sheet_url_input"),
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { onSaveGoogleSheetUrl(sheetUrl) },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_sheet_url_button"),
+                    ) {
+                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Simpan Link", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val trimmed = sheetUrl.trim()
+                            if (trimmed.isBlank()) {
+                                Toast.makeText(context, "Masukkan link Google Sheets terlebih dahulu.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "URL Google Sheet tidak valid.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_sheet_url_button"),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Buka Sheet", maxLines = 1)
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (sheetUrl.isBlank()) Toast.makeText(context, "Isi URL Google Sheet Pelanggan dulu.", Toast.LENGTH_SHORT).show()
+                            else onImportCustomersFromSheet(sheetUrl)
+                        },
+                        enabled = !isSyncingSheet,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_customers_sheet_button"),
+                    ) {
+                        Text(if (isSyncingSheet) "Proses..." else "Impor Pelanggan", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (sheetUrl.isBlank()) Toast.makeText(context, "Isi URL Google Sheet Layanan dulu.", Toast.LENGTH_SHORT).show()
+                            else onImportServicesFromSheet(sheetUrl)
+                        },
+                        enabled = !isSyncingSheet,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("import_services_sheet_button"),
+                    ) {
+                        Text(if (isSyncingSheet) "Proses..." else "Impor Layanan", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (appSettings.enableSixSheetExport) {
+                    HorizontalDivider(color = IceBorder)
+                    val sheetNames = listOf(
+                        "Pelanggan.csv", "Layanan.csv", "Transaksi.csv",
+                        "Detail_Transaksi.csv", "Pengeluaran.csv", "PETUNJUK.csv",
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        sheetNames.chunked(2).forEach { pair ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { fileName ->
+                                    OutlinedButton(
+                                        onClick = {
+                                            val map = ReceiptAndExportUtil.buildSixSheetCsvMap(
+                                                identity, customers, services, transactions, details, expenses
+                                            )
+                                            ReceiptAndExportUtil.shareExportFile(
+                                                context = context,
+                                                fileName = fileName,
+                                                mimeType = "text/csv",
+                                                content = map[fileName].orEmpty(),
+                                                title = "Bagikan $fileName",
+                                            )
+                                            onBackupExported()
+                                        },
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_sheet_${fileName.removeSuffix(".csv").lowercase()}"),
+                                    ) {
+                                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(fileName.removeSuffix(".csv"), maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 9. Data Master & Jadwal Backup (Paling Lanjutan)
+        item {
+            SettingsAccordionCard(
+                title = "Data Master & Jadwal Backup",
+                subtitle = "Firebase 90 hari • Sheets permanen • Drive 02:00 WIB",
+                icon = Icons.Filled.Backup,
+                expanded = expandedSection == SettingsSection.BACKUP_MASTER,
+                onToggle = { toggleSection(SettingsSection.BACKUP_MASTER) },
+                testTag = "settings_section_backup_master",
+            ) {
+                // Firebase status
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = SkyMist,
@@ -1116,43 +1149,24 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().testTag("status_firebase_card"),
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "1. Firebase Master (HP 1/2/3)",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = NavyDeep,
-                                modifier = Modifier.weight(1f),
-                            )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("1. Firebase Master (HP 1/2/3)", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = NavyDeep, modifier = Modifier.weight(1f))
                             AutoStatusPill("REAL-TIME", active = true)
                         }
-                        Text(
-                            text = "${transactions.size} transaksi • ${expenses.size} pengeluaran • ${customers.size} pelanggan",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NavyDeep,
-                        )
+                        Text("${transactions.size} transaksi • ${expenses.size} pengeluaran • ${customers.size} pelanggan", style = MaterialTheme.typography.bodySmall, color = NavyDeep)
                         Text(
                             text = if (oldestFirebaseDate != null && nextCleanupDate != null) {
-                                "Data tertua: ${BusinessRules.formatReadableDate(oldestFirebaseDate)} • Jadwal arsip +90 hari: ${BusinessRules.formatReadableDate(nextCleanupDate)}"
-                            } else {
-                                "Belum ada data transaksi/pengeluaran lama untuk diarsipkan."
-                            },
+                                "Tertua: ${BusinessRules.formatReadableDate(oldestFirebaseDate)} • Jadwal +90 hari: ${BusinessRules.formatReadableDate(nextCleanupDate)}"
+                            } else "Belum ada data lama untuk diarsipkan.",
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMuted,
                         )
                         if (backupStatus.lastFirebaseCleanupAt.isNotBlank()) {
-                            Text(
-                                text = "Arsip terakhir (${backupStatus.lastFirebaseCleanupAt}): ${backupStatus.lastFirebaseCleanupSummary}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = PayTunai,
-                            )
+                            Text("Arsip terakhir (${backupStatus.lastFirebaseCleanupAt}): ${backupStatus.lastFirebaseCleanupSummary}", style = MaterialTheme.typography.labelSmall, color = PayTunai)
                         }
                         SwitchSettingRow(
                             label = "Arsip Otomatis > 90 Hari",
-                            subtitle = "Otomatis bersihkan data selesai & lunas >90 hari (1×/hari) tepat setelah backup Google Sheets sukses.",
+                            subtitle = "Bersihkan data selesai & lunas >90 hari setelah backup Sheets sukses.",
                             checked = backupStatus.autoArchive90Enabled,
                             onCheckedChange = onToggleAutoArchive90,
                             switchTestTag = "toggle_auto_archive_90",
@@ -1160,7 +1174,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Google Sheets permanent archive status
+                // Sheets archive status
                 val sheetsAutoActive = sheetsConnected && appSettings.googleSheetUrl.isNotBlank()
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -1169,46 +1183,24 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().testTag("status_sheets_archive_card"),
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "2. Google Sheets (Arsip Permanen)",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (sheetsAutoActive) PayTunai else NavyDeep,
-                                modifier = Modifier.weight(1f),
-                            )
-                            AutoStatusPill(
-                                text = if (sheetsAutoActive) "OTOMATIS AKTIF" else "IZIN 1×",
-                                active = sheetsAutoActive,
-                            )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("2. Google Sheets (Arsip Permanen)", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = if (sheetsAutoActive) PayTunai else NavyDeep, modifier = Modifier.weight(1f))
+                            AutoStatusPill(if (sheetsAutoActive) "OTOMATIS AKTIF" else "IZIN 1×", active = sheetsAutoActive)
                         }
                         Text(
-                            text = if (backupStatus.lastSheetsSyncAt.isNotBlank()) {
-                                "Sinkron terakhir: ${backupStatus.lastSheetsSyncAt}"
-                            } else {
-                                "Belum pernah disinkronkan ke Google Sheets."
-                            },
+                            if (backupStatus.lastSheetsSyncAt.isNotBlank()) "Sinkron terakhir: ${backupStatus.lastSheetsSyncAt}" else "Belum pernah disinkronkan.",
                             style = MaterialTheme.typography.bodySmall,
                             color = NavyDeep,
                         )
                         Text(
-                            text = "${backupStatus.lastSheetsStatus}" +
-                                if (backupStatus.lastSheetsRowSummary.isNotBlank()) " • ${backupStatus.lastSheetsRowSummary}" else "",
+                            backupStatus.lastSheetsStatus + if (backupStatus.lastSheetsRowSummary.isNotBlank()) " • ${backupStatus.lastSheetsRowSummary}" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateMuted,
-                        )
-                        Text(
-                            text = "Berjalan otomatis setiap ada perubahan data. Mode gabung per ID menjaga data >90 hari tetap tersimpan permanen.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NavyDeep,
                         )
                     }
                 }
 
-                // Google Drive daily 02:00 WIB status
+                // Drive daily status
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = ReminderTodayBg,
@@ -1216,39 +1208,18 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().testTag("status_drive_daily_card"),
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "3. Google Drive Harian (02:00 WIB)",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = ReminderToday,
-                                modifier = Modifier.weight(1f),
-                            )
-                            AutoStatusPill(
-                                text = if (backupStatus.dailyDriveBackupEnabled) "OTOMATIS AKTIF" else "NONAKTIF",
-                                active = backupStatus.dailyDriveBackupEnabled && sheetsConnected,
-                            )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("3. Google Drive Harian (02:00 WIB)", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = ReminderToday, modifier = Modifier.weight(1f))
+                            AutoStatusPill(if (backupStatus.dailyDriveBackupEnabled) "OTOMATIS AKTIF" else "NONAKTIF", active = backupStatus.dailyDriveBackupEnabled && sheetsConnected)
                         }
                         Text(
-                            text = if (backupStatus.lastDriveBackupAt.isNotBlank()) {
-                                "Backup Drive terakhir: ${backupStatus.lastDriveBackupAt}"
-                            } else {
-                                "Belum pernah backup JSON ke Google Drive."
-                            },
+                            if (backupStatus.lastDriveBackupAt.isNotBlank()) "Terakhir: ${backupStatus.lastDriveBackupAt}" else "Belum pernah backup JSON ke Drive.",
                             style = MaterialTheme.typography.bodySmall,
                             color = NavyDeep,
                         )
-                        Text(
-                            text = backupStatus.lastDriveBackupStatus,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateMuted,
-                        )
                         SwitchSettingRow(
                             label = "Backup Otomatis Harian (02:00 WIB)",
-                            subtitle = "Otomatis unggah file JSON ke Drive tiap pukul 02:00 WIB + otomatis susul saat aplikasi dibuka bila HP membatasi alarm malam.",
+                            subtitle = "Unggah JSON tiap 02:00 WIB + susul otomatis saat app dibuka.",
                             checked = backupStatus.dailyDriveBackupEnabled,
                             onCheckedChange = onToggleDailyDriveBackup,
                             switchTestTag = "toggle_daily_drive_backup",
@@ -1261,16 +1232,11 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Filled.CloudUpload, contentDescription = null, tint = ReminderToday, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (isSyncingSheets) "Mengunggah..." else "Backup Manual ke Drive",
-                                color = ReminderToday,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            Text(if (isSyncingSheets) "Mengunggah..." else "Backup Manual ke Drive", color = ReminderToday, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
-                // 90-day archive cleanup manual fallback button
                 OutlinedButton(
                     onClick = { showArchiveConfirmDialog = true },
                     enabled = !isSyncingSheets,
@@ -1278,7 +1244,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("archive_90_days_button"),
                 ) {
                     Text(
-                        text = "Arsip Manual > 90 Hari ($eligibleArchiveTxCount Tx, $eligibleArchiveExpCount Pengeluaran)",
+                        "Arsip Manual > 90 Hari ($eligibleArchiveTxCount Tx, $eligibleArchiveExpCount Pengeluaran)",
                         color = ReminderToday,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -1288,13 +1254,6 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = IceBorder)
 
-                if (appSettings.lastBackupAt.isNotBlank()) {
-                    Text(
-                        text = "Export / Backup terakhir: ${appSettings.lastBackupAt}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SlateMuted,
-                    )
-                }
                 Button(
                     onClick = {
                         val json = ReceiptAndExportUtil.buildBackupJson(
@@ -1345,8 +1304,9 @@ fun SettingsScreen(
             }
         }
 
-        // Sign out
+        // 10. Sign out
         item {
+            Spacer(Modifier.padding(top = 4.dp))
             Button(
                 onClick = onSignOut,
                 colors = ButtonDefaults.buttonColors(containerColor = PayUnpaid),
@@ -1361,23 +1321,83 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsCard(
+private fun SettingsAccordionCard(
     title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    subtitle: String,
+    icon: ImageVector,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = PureWhite,
-        border = BorderStroke(1.dp, IceBorder),
+        border = BorderStroke(1.dp, if (expanded) SkyPrimary.copy(alpha = 0.45f) else IceBorder),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(icon, contentDescription = null, tint = SkyPrimary, modifier = Modifier.size(20.dp))
-                Text(title, style = MaterialTheme.typography.titleLarge, color = NavyDeep)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .testTag(testTag),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (expanded) SkyPrimary else SkyMist,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (expanded) PureWhite else SkyPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NavyDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Tutup menu" else "Buka menu",
+                    tint = SlateMuted,
+                )
             }
-            content()
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HorizontalDivider(color = IceBorder)
+                    content()
+                }
+            }
         }
     }
 }

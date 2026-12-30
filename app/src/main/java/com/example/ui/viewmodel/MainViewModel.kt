@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppSettings
@@ -22,11 +23,13 @@ import com.example.data.PaymentMethod
 import com.example.data.ReceiptSettings
 import com.example.data.TransactionDetail
 import com.example.data.friendlyErrorMessage
+import com.example.util.AppLocalPrefs
 import com.example.util.BackupStatusSnapshot
 import com.example.util.BackupStatusStore
 import com.example.util.GoogleSheetsApiUtil
 import com.example.util.GoogleSheetsSyncUtil
 import com.example.util.ReceiptAndExportUtil
+import com.example.util.ReceiptMasterConfig
 import com.example.util.SheetsAuthExpiredException
 import com.example.util.SoundEffectUtil
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -84,6 +87,12 @@ class MainViewModel(
     private val _soundEffectsEnabled = MutableStateFlow(SoundEffectUtil.isSoundEnabled(context))
     val soundEffectsEnabled: StateFlow<Boolean> = _soundEffectsEnabled.asStateFlow()
 
+    private val _easterEggEnabled = MutableStateFlow(AppLocalPrefs.isEasterEggEnabled(context))
+    val easterEggEnabled: StateFlow<Boolean> = _easterEggEnabled.asStateFlow()
+
+    private val _receiptMasterConfig = MutableStateFlow(AppLocalPrefs.getReceiptMasterConfig(context))
+    val receiptMasterConfig: StateFlow<ReceiptMasterConfig> = _receiptMasterConfig.asStateFlow()
+
     // Live Google Sheets OAuth session (token kept in memory only, never persisted plaintext)
     private var sheetsAccessToken: String? = null
     private var autoBackupJob: Job? = null
@@ -121,6 +130,23 @@ class MainViewModel(
         if (enabled) {
             SoundEffectUtil.playSettingsSaved(context, force = true)
         }
+    }
+
+    fun setEasterEggEnabled(enabled: Boolean) {
+        AppLocalPrefs.setEasterEggEnabled(context, enabled)
+        _easterEggEnabled.value = enabled
+        SoundEffectUtil.playSettingsSaved(context)
+        _snackbarMessage.tryEmit(
+            if (enabled) "Easter Egg & animasi hewan diaktifkan."
+            else "Easter Egg & animasi hewan dimatikan."
+        )
+    }
+
+    fun saveReceiptMasterConfig(config: ReceiptMasterConfig) {
+        AppLocalPrefs.saveReceiptMasterConfig(context, config)
+        _receiptMasterConfig.value = AppLocalPrefs.getReceiptMasterConfig(context)
+        SoundEffectUtil.playSettingsSaved(context)
+        _snackbarMessage.tryEmit("Master Nota berhasil disimpan.")
     }
 
     val customers: StateFlow<List<Customer>> = repository.observeCustomers()
@@ -408,6 +434,8 @@ class MainViewModel(
         deliveryFee: Long = 0L,
         expressFee: Long = 0L,
         dpAmount: Long = 0L,
+        transactionDate: String? = null,
+        scalePhotoUri: Uri? = null,
         onSuccess: (LaundryTransaction, List<TransactionDetail>) -> Unit = { _, _ -> },
     ) {
         viewModelScope.launch {
@@ -426,7 +454,11 @@ class MainViewModel(
                 deliveryFee = deliveryFee,
                 expressFee = expressFee,
                 dpAmount = dpAmount,
+                transactionDateOverride = transactionDate,
             ).onSuccess { (tx, details) ->
+                val persistedPhotoUri = scalePhotoUri?.let {
+                    AppLocalPrefs.persistScalePhotoLocally(context, it, tx.transactionId)
+                }
                 _lastSyncTime.value = BusinessRules.currentSyncTimeStr()
                 _activeReceipt.value = ReceiptPreviewPayload(tx, details)
                 _snackbarMessage.tryEmit("Order ${tx.orderNumber} tersimpan.")
@@ -453,15 +485,21 @@ class MainViewModel(
                         "${tx.orderNumber} LUNAS via ${paymentMethod.label}"
                     )
                 }
-                // Auto-open WhatsApp with pre-filled receipt ONLY after Firestore save succeeds
+                // Auto-open WhatsApp with pre-filled receipt (+ optional scale photo) ONLY after Firestore save succeeds
                 if (tx.customerWhatsapp.isNotBlank() && receiptSettings.value.textReceiptEnabled) {
                     val receiptText = BusinessRules.buildReceiptText(
                         identity = businessIdentity.value,
                         receiptSettings = receiptSettings.value,
                         tx = tx,
                         details = details,
+                        masterConfig = _receiptMasterConfig.value,
                     )
-                    ReceiptAndExportUtil.openWhatsAppReceipt(context, tx.customerWhatsapp, receiptText)
+                    ReceiptAndExportUtil.openWhatsAppReceiptWithOptionalPhoto(
+                        context = context,
+                        phoneRaw = tx.customerWhatsapp,
+                        message = receiptText,
+                        photoUri = persistedPhotoUri,
+                    )
                 }
                 onSuccess(tx, details)
                 scheduleAutoSheetsBackup()

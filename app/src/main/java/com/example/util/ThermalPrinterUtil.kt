@@ -93,12 +93,16 @@ object ThermalPrinterUtil {
         if (identity.slogan.isNotBlank()) sb.appendLine(center(identity.slogan))
         if (identity.whatsapp.isNotBlank()) sb.appendLine(center("WA: ${identity.whatsapp}"))
         sb.appendLine(divider)
+        val dueInfo = BusinessRules.calculateDueDateInfo(tx, details)
+        val masterConfig = ReceiptMasterConfig()
         sb.appendLine(pairLine("Order", tx.orderNumber))
-        sb.appendLine(pairLine("Tgl", "${tx.transactionDate} ${tx.transactionTime}"))
-        sb.appendLine(pairLine("Kirim", tx.deliveryDate))
+        sb.appendLine(pairLine("Masuk", tx.transactionDate))
+        sb.appendLine(pairLine("Layanan", "${dueInfo.speed.label} (${dueInfo.estimateDayLabel})"))
+        sb.appendLine(pairLine(masterConfig.estimateLabel.take(10), dueInfo.dueDateStr))
         sb.appendLine(pairLine("Nama", tx.customerName))
         if (tx.pieceCount > 0L) sb.appendLine(pairLine("Potong", "${tx.pieceCount} pcs"))
-        if (tx.notes.isNotBlank()) sb.appendLine("Catatan: ${tx.notes.take(cols * 2)}")
+        val cleanNotes = BusinessRules.cleanDisplayNotes(tx.notes)
+        if (cleanNotes.isNotBlank()) sb.appendLine("Catatan: ${cleanNotes.take(cols * 2)}")
         sb.appendLine(divider)
         details.forEach { d ->
             sb.appendLine(d.serviceName.take(cols))
@@ -106,7 +110,7 @@ object ThermalPrinterUtil {
             sb.appendLine(pairLine(qtyStr, BusinessRules.formatRupiahCompact(d.subtotal)))
         }
         sb.appendLine(divider)
-        if (tx.discount > 0L || tx.deliveryFee > 0L || tx.expressFee > 0L || tx.subtotal != tx.total) {
+        if (tx.discount > 0L || tx.deliveryFee > 0L || tx.expressFee > 0L) {
             sb.appendLine(pairLine("Subtotal", BusinessRules.formatRupiahCompact(tx.subtotal)))
         }
         if (tx.discount > 0L) sb.appendLine(pairLine("Diskon", "-${BusinessRules.formatRupiahCompact(tx.discount)}"))

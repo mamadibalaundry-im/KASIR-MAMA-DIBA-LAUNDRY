@@ -97,6 +97,7 @@ fun CustomersScreen(
     onDeleteCustomer: (customer: Customer, onDone: () -> Unit) -> Unit,
     onOpenTransaction: (LaundryTransaction) -> Unit,
     onBack: () -> Unit,
+    easterEggEnabled: Boolean = true,
 ) {
     BackHandler(onBack = onBack)
 
@@ -113,6 +114,15 @@ fun CustomersScreen(
 
     val summaries = remember(customers, transactions) {
         BusinessRules.computeCustomerSummaries(customers, transactions)
+    }
+    val cutoff30Days = remember { BusinessRules.addDaysToDate(BusinessRules.todayDateStr(), -30) }
+    val activeLast30DaysCount = remember(transactions, cutoff30Days) {
+        transactions
+            .filter { it.transactionDate.isNotBlank() && it.transactionDate >= cutoff30Days }
+            .map { it.customerId }
+            .filter { it.isNotBlank() }
+            .toSet()
+            .size
     }
 
     val filtered = remember(summaries, searchQuery) {
@@ -425,13 +435,70 @@ fun CustomersScreen(
             }
         }
 
-        // Breathing Easter Egg Quote Banner
+        // Compact Summary Stats: Total Pelanggan & Aktif 30 Hari Terakhir
         item {
-            EasterEggQuoteBanner(
-                accentColor = MintPrimary,
-                borderColor = MintBorder,
-                sparkleColor = MintPrimary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, MintBorder),
+                    modifier = Modifier.weight(1f).testTag("customers_stat_total"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "TOTAL PELANGGAN",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SlateMuted,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = customers.size.toString(),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            color = NavyDeep,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = PureWhite,
+                    border = BorderStroke(1.dp, MintBorder),
+                    modifier = Modifier.weight(1f).testTag("customers_stat_active_30d"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "AKTIF 30 HARI",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MintPrimary,
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = activeLast30DaysCount.toString(),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MintPrimary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Breathing Easter Egg Quote Banner
+        if (easterEggEnabled) {
+            item {
+                EasterEggQuoteBanner(
+                    accentColor = MintPrimary,
+                    borderColor = MintBorder,
+                    sparkleColor = MintPrimary,
+                )
+            }
         }
 
         item {

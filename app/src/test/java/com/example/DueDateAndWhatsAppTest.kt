@@ -182,4 +182,70 @@ class DueDateAndWhatsAppTest {
         assertEquals("Pisah baju putih", BusinessRules.cleanDisplayNotes(updated))
         assertNull(BusinessRules.extractHandoverTag("Catatan biasa"))
     }
+
+    @Test
+    fun closingRule_rollsAfter2000ToNextDay0600AndBefore0600ToSameDay0600() {
+        val lateNight = sampleTx(id = "ln", date = "2026-12-29", time = "20:30")
+        val earlyMorning = sampleTx(id = "em", date = "2026-12-29", time = "05:30")
+        val exactClose = sampleTx(id = "ec", date = "2026-12-29", time = "20:00")
+        val now = BusinessRules.parseOrderDateTimeMillis("2026-12-29", "21:00")
+
+        val lnInfo = BusinessRules.calculateDueDateInfo(lateNight, listOf(expressDetail("ln")), now)
+        assertEquals("2026-12-31", lnInfo.dueDateStr)
+        assertEquals("06:00", lnInfo.dueTimeStr)
+        assertEquals("1 hari", lnInfo.estimateDayLabel)
+
+        val emInfo = BusinessRules.calculateDueDateInfo(earlyMorning, listOf(expressDetail("em")), now)
+        assertEquals("2026-12-30", emInfo.dueDateStr)
+        assertEquals("06:00", emInfo.dueTimeStr)
+
+        val ecInfo = BusinessRules.calculateDueDateInfo(exactClose, listOf(expressDetail("ec")), now)
+        assertEquals("2026-12-30", ecInfo.dueDateStr)
+        assertEquals("20:00", ecInfo.dueTimeStr)
+    }
+
+    @Test
+    fun receiptText_usesEstimasiSelesaiWithoutPembulatanOrDueClock() {
+        val tx = sampleTx(date = "2026-12-29", time = "19:15").copy(subtotal = 21_400L, total = 22_000L, amountPaid = 22_000L)
+        val text = BusinessRules.buildReceiptText(
+            identity = identity,
+            receiptSettings = com.example.data.ReceiptSettings(),
+            tx = tx,
+            details = listOf(regulerDetail(tx.transactionId)),
+            masterConfig = com.example.util.ReceiptMasterConfig(estimateLabel = "Estimasi Selesai"),
+        )
+        assertTrue(text.contains("Estimasi Selesai"))
+        assertTrue(text.contains("Reguler (3 hari)"))
+        assertFalse(text.contains("Pembulatan"))
+        assertFalse(text.contains("Jatuh Tempo"))
+        assertFalse(text.contains("19:15"))
+    }
+
+    @Test
+    fun baruMasuk_sortsAscendingByFastestDueDate() {
+        val now = BusinessRules.parseOrderDateTimeMillis("2026-12-29", "12:00")
+        val regNew = sampleTx(id = "reg", date = "2026-12-29", time = "09:00")
+        val expNew = sampleTx(id = "exp", date = "2026-12-29", time = "11:00")
+        val grouped = BusinessRules.categorizeReminders(
+            transactions = listOf(regNew, expNew),
+            detailsByTx = mapOf(
+                "reg" to listOf(regulerDetail("reg")),
+                "exp" to listOf(expressDetail("exp")),
+            ),
+            today = "2026-12-29",
+            nowMillis = now,
+        )
+        assertEquals(listOf("exp", "reg"), grouped[ReminderCategory.BARU_MASUK]?.map { it.transactionId })
+    }
+
+    @Test
+    fun animalKind_contains17VarietiesIncludingLargeAnimals() {
+        val names = com.example.ui.components.AnimalKind.entries.map { it.name }.toSet()
+        assertEquals(17, names.size)
+        assertTrue("POLAR_BEAR" in names)
+        assertTrue("ELEPHANT" in names)
+        assertTrue("GIRAFFE" in names)
+        assertTrue("WHALE" in names)
+        assertTrue("LION" in names)
+    }
 }

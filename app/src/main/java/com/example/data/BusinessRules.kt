@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.util.ReceiptMasterConfig
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
@@ -19,9 +20,17 @@ object BusinessRules {
     private const val PROCESSING_MARKER = "[MULAI PROSES]"
     private val INTERNAL_TAG_REGEX = Regex("\\s*\\[(?:SUDAH DIAMBIL|SUDAH DIANTAR|MULAI PROSES)[^\\]]*\\]")
 
-    enum class ServiceSpeed(val label: String, val shortLabel: String, val maxHours: Int) {
-        REGULER("Reguler", "REG 72j", REGULER_MAX_HOURS),
-        EXPRESS("Express", "EXP 24j", EXPRESS_MAX_HOURS),
+    const val STORE_OPEN_HOUR = 6
+    const val STORE_CLOSE_HOUR = 20
+
+    enum class ServiceSpeed(
+        val label: String,
+        val shortLabel: String,
+        val maxHours: Int,
+        val durationDayLabel: String,
+    ) {
+        REGULER("Reguler", "REG 3 hari", REGULER_MAX_HOURS, "3 hari"),
+        EXPRESS("Express", "EXP 1 hari", EXPRESS_MAX_HOURS, "1 hari"),
     }
 
     enum class HandoverMethod(val label: String, val tagPrefix: String) {
@@ -42,6 +51,7 @@ object BusinessRules {
         val isDueToday: Boolean,
         val diffMinutes: Long,
         val remainingLabel: String,
+        val estimateDayLabel: String = speed.durationDayLabel,
     )
 
     /**
@@ -305,7 +315,30 @@ object BusinessRules {
         val enteredDate = tx.transactionDate.ifBlank { todayDateStr(Date(nowMillis)) }
         val enteredTime = tx.transactionTime.ifBlank { "09:00" }
         val enteredMillis = parseOrderDateTimeMillis(enteredDate, enteredTime)
-        val dueMillis = enteredMillis + (speed.maxHours * HOUR_MILLIS)
+        val rawDueMillis = enteredMillis + (speed.maxHours * HOUR_MILLIS)
+        // Store closing rule: if target ready time falls after 20:00 WIB or before 06:00 WIB,
+        // roll forward to the next opening morning at 06:00 WIB.
+        val cal = Calendar.getInstance(WIB_TIME_ZONE).apply { timeInMillis = rawDueMillis }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        val dueMillis = when {
+            hour > STORE_CLOSE_HOUR || (hour == STORE_CLOSE_HOUR && minute > 0) -> {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                cal.set(Calendar.HOUR_OF_DAY, STORE_OPEN_HOUR)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                cal.timeInMillis
+            }
+            hour < STORE_OPEN_HOUR -> {
+                cal.set(Calendar.HOUR_OF_DAY, STORE_OPEN_HOUR)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                cal.timeInMillis
+            }
+            else -> rawDueMillis
+        }
 
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = WIB_TIME_ZONE }
         val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = WIB_TIME_ZONE }
@@ -415,7 +448,7 @@ object BusinessRules {
             ReminderCategory.TERLAMBAT to late.sortedBy { it.second.dueMillis }.map { it.first },
             ReminderCategory.HARI_INI_KIRIM to dueToday.sortedBy { it.second.dueMillis }.map { it.first },
             ReminderCategory.HARUS_DIPROSES to toProcess.sortedBy { it.second.dueMillis }.map { it.first },
-            ReminderCategory.BARU_MASUK to newOrders.sortedByDescending { it.second.enteredMillis }.map { it.first },
+            ReminderCategory.BARU_MASUK to newOrders.sortedBy { it.second.dueMillis }.map { it.first },
         )
     }
 
@@ -469,18 +502,32 @@ object BusinessRules {
         receiptSettings: ReceiptSettings,
         tx: LaundryTransaction,
         details: List<TransactionDetail>,
+        masterConfig: ReceiptMasterConfig = ReceiptMasterConfig(),
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("*${identity.name.uppercase()}*")
+        val displayTitle = masterConfig.headerTitle.trim().ifBlank { identity.name }.uppercase()
+        sb.appendLine("*$displayTitle*")
         if (identity.slogan.isNotBlank()) sb.appendLine("_${identity.slogan}_")
-        sb.appendLine(identity.address)
-        sb.appendLine("WA: ${identity.whatsapp} | Jam: ${identity.operatingHours}")
+        if (masterConfig.showAddress && identity.address.isNotBlank()) {
+            sb.appendLine(identity.address)
+        }
+        val contactParts = buildList {
+            if (masterConfig.showWhatsapp && identity.whatsapp.isNotBlank()) add("WA: ${identity.whatsapp}")
+            if (masterConfig.showHours && identity.operatingHours.isNotBlank()) add("Jam: ${identity.operatingHours}")
+        }
+        if (contactParts.isNotEmpty()) {
+            sb.appendLine(contactParts.joinToString(" | "))
+        }
+        if (masterConfig.headerNote.isNotBlank()) {
+            sb.appendLine(masterConfig.headerNote.trim())
+        }
         sb.appendLine("--------------------------------")
         val dueInfo = calculateDueDateInfo(tx, details)
+        val estLabel = masterConfig.estimateLabel.trim().ifBlank { "Estimasi Selesai" }
         sb.appendLine("No. Order : *${tx.orderNumber}*")
-        sb.appendLine("Masuk     : ${formatReadableDate(tx.transactionDate)} ${tx.transactionTime} WIB")
-        sb.appendLine("Layanan   : ${dueInfo.speed.label} (maks. ${dueInfo.maxHours} jam)")
-        sb.appendLine("JatuhTempo: ${formatReadableDate(dueInfo.dueDateStr)} ${dueInfo.dueTimeStr} WIB")
+        sb.appendLine("Masuk     : ${formatReadableDate(tx.transactionDate)}")
+        sb.appendLine("Layanan   : ${dueInfo.speed.label} (${dueInfo.estimateDayLabel})")
+        sb.appendLine("$estLabel : ${formatReadableDate(dueInfo.dueDateStr)}")
         sb.appendLine("Pelanggan : ${tx.customerName}")
         if (tx.customerWhatsapp.isNotBlank()) {
             sb.appendLine("WhatsApp  : ${tx.customerWhatsapp}")
@@ -499,7 +546,7 @@ object BusinessRules {
         }
         sb.appendLine("--------------------------------")
         val hasAdjustments = tx.discount > 0L || tx.deliveryFee > 0L || tx.expressFee > 0L
-        if (hasAdjustments || tx.subtotal != tx.total) {
+        if (hasAdjustments) {
             sb.appendLine("Subtotal  : ${formatRupiah(tx.subtotal)}")
         }
         if (tx.discount > 0L) {
@@ -511,12 +558,6 @@ object BusinessRules {
         if (tx.expressFee > 0L) {
             sb.appendLine("Express   : +${formatRupiah(tx.expressFee)}")
         }
-        val adjusted = (tx.subtotal - tx.discount + tx.deliveryFee + tx.expressFee).coerceAtLeast(0L)
-        if (adjusted != tx.total) {
-            val diff = tx.total - adjusted
-            val diffLabel = if (diff >= 0) "+${formatRupiah(diff)}" else formatRupiah(diff)
-            sb.appendLine("Pembulatan: $diffLabel")
-        }
         sb.appendLine("*TOTAL    : ${formatRupiah(tx.total)}*")
         val method = PaymentMethod.fromKey(tx.paymentMethod)
         val status = PaymentStatus.fromKey(tx.paymentStatus)
@@ -527,7 +568,7 @@ object BusinessRules {
         if (status != PaymentStatus.LUNAS && remaining > 0L) {
             sb.appendLine("Sisa      : *${formatRupiah(remaining)}*")
         }
-        if (receiptSettings.footerMessage.isNotBlank()) {
+        if (masterConfig.showFooter && receiptSettings.footerMessage.isNotBlank()) {
             sb.appendLine("--------------------------------")
             sb.appendLine(receiptSettings.footerMessage)
         }

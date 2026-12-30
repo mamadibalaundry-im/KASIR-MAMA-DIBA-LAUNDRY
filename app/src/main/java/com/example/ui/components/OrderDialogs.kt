@@ -88,8 +88,10 @@ import com.example.ui.theme.PayUnpaid
 import com.example.ui.theme.PayUnpaidBg
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SlateMuted
+import com.example.util.AppLocalPrefs
 import com.example.util.PairedPrinter
 import com.example.util.ReceiptAndExportUtil
+import com.example.util.ReceiptMasterConfig
 import com.example.util.ThermalPrinterUtil
 import kotlinx.coroutines.launch
 
@@ -116,6 +118,7 @@ fun TransactionDetailDialog(
     onConfirmHandover: (LaundryTransaction, BusinessRules.HandoverMethod) -> Unit = { _, _ -> },
     onDeleteOrder: (LaundryTransaction) -> Unit,
     onDismiss: () -> Unit,
+    masterConfig: ReceiptMasterConfig = ReceiptMasterConfig(),
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -136,8 +139,11 @@ fun TransactionDetailDialog(
         !dueInfo.isDueToday &&
         transaction.transactionDate == BusinessRules.todayDateStr() &&
         !BusinessRules.isOrderProcessingStarted(transaction)
-    val receiptText = remember(identity, receiptSettings, transaction, details) {
-        BusinessRules.buildReceiptText(identity, receiptSettings, transaction, details)
+    val receiptText = remember(identity, receiptSettings, transaction, details, masterConfig) {
+        BusinessRules.buildReceiptText(identity, receiptSettings, transaction, details, masterConfig)
+    }
+    val scalePhotoUri = remember(transaction.transactionId) {
+        AppLocalPrefs.getScalePhotoUri(context, transaction.transactionId)
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -405,7 +411,7 @@ fun TransactionDetailDialog(
                                 ) {
                                     Icon(Icons.Filled.Schedule, contentDescription = null, tint = dueAccent, modifier = Modifier.size(16.dp))
                                     Text(
-                                        text = "Informasi Jatuh Tempo (WIB)",
+                                        text = "${masterConfig.estimateLabel} (WIB)",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                         color = dueAccent,
                                     )
@@ -420,8 +426,8 @@ fun TransactionDetailDialog(
                                 }
                             }
                             DetailInfoRow("Masuk", BusinessRules.formatDateTimeWib(dueInfo.enteredDateStr, dueInfo.enteredTimeStr))
-                            DetailInfoRow("Jenis Layanan", "${dueInfo.speed.label} (maks. ${dueInfo.maxHours} jam)")
-                            DetailInfoRow("Jatuh Tempo", BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr))
+                            DetailInfoRow("Jenis Layanan", "${dueInfo.speed.label} (${dueInfo.estimateDayLabel})")
+                            DetailInfoRow(masterConfig.estimateLabel, BusinessRules.formatReadableDate(dueInfo.dueDateStr))
                             DetailInfoRow(
                                 "Status Waktu",
                                 when {
@@ -665,7 +671,12 @@ fun TransactionDetailDialog(
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
-                                    ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, receiptText)
+                                    ReceiptAndExportUtil.openWhatsAppReceiptWithOptionalPhoto(
+                                        context,
+                                        transaction.customerWhatsapp,
+                                        receiptText,
+                                        scalePhotoUri,
+                                    )
                                 }
                                 .testTag("detail_whatsapp_button"),
                         ) {

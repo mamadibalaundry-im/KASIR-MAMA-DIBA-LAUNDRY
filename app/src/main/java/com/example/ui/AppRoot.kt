@@ -1,5 +1,11 @@
 package com.example.ui
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -44,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,6 +85,7 @@ import com.example.data.MamaDibaRepository
 import com.example.data.signOutUser
 import com.example.ui.components.EditOrderDialog
 import com.example.ui.components.FloatingLaundryBubbles
+import com.example.ui.components.LocalEasterEggEnabled
 import com.example.ui.components.ReceiptPreviewDialog
 import com.example.ui.components.TransactionDetailDialog
 import com.example.ui.screens.AuthScreen
@@ -178,19 +186,52 @@ fun AppRoot() {
                 val identity by vm.businessIdentity.collectAsStateWithLifecycle()
                 var isUnlocked by remember(uid) { mutableStateOf(!PinLockUtil.isPinEnabled(context)) }
                 var stoppedAtMs by remember(uid) { mutableStateOf(0L) }
+                var screenTurnedOffSinceStop by remember(uid) { mutableStateOf(false) }
                 val lifecycleOwner = LocalLifecycleOwner.current
+
+                // Detect phone screen turning off / locking so PIN locks only after long absence or screen lock
+                DisposableEffect(context, uid) {
+                    val screenReceiver = object : BroadcastReceiver() {
+                        override fun onReceive(ctx: Context?, intent: Intent?) {
+                            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                                screenTurnedOffSinceStop = true
+                            }
+                        }
+                    }
+                    try {
+                        context.registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+                    } catch (_: Exception) {
+                        // Ignore registration issues on unusual ROMs
+                    }
+                    onDispose {
+                        try {
+                            context.unregisterReceiver(screenReceiver)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
 
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_STOP -> {
                                 stoppedAtMs = System.currentTimeMillis()
+                                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                                if (pm?.isInteractive == false || km?.isKeyguardLocked == true) {
+                                    screenTurnedOffSinceStop = true
+                                }
                             }
                             Lifecycle.Event.ON_START -> {
                                 val awayMs = if (stoppedAtMs > 0L) System.currentTimeMillis() - stoppedAtMs else 0L
-                                if (PinLockUtil.isPinEnabled(context) && awayMs > 10_000L) {
+                                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                                val shouldLock = screenTurnedOffSinceStop ||
+                                    km?.isKeyguardLocked == true ||
+                                    awayMs > 5L * 60_000L
+                                if (PinLockUtil.isPinEnabled(context) && shouldLock) {
                                     isUnlocked = false
                                 }
+                                screenTurnedOffSinceStop = false
                                 vm.onAppResumed()
                             }
                             else -> Unit
@@ -245,6 +286,8 @@ private fun AuthenticatedShell(
     val notificationSettings by viewModel.notificationSettings.collectAsStateWithLifecycle()
     val appSettings by viewModel.appSettings.collectAsStateWithLifecycle()
     val soundEffectsEnabled by viewModel.soundEffectsEnabled.collectAsStateWithLifecycle()
+    val easterEggEnabled by viewModel.easterEggEnabled.collectAsStateWithLifecycle()
+    val receiptMasterConfig by viewModel.receiptMasterConfig.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val lastSyncTime by viewModel.lastSyncTime.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -287,6 +330,7 @@ private fun AuthenticatedShell(
     }
 
     MamaDibaTheme(fontScaleMultiplier = fontOption.scale) {
+        CompositionLocalProvider(LocalEasterEggEnabled provides easterEggEnabled) {
         selectedDetailTx?.let { tx ->
             val txDetails = details.filter { it.transactionId == tx.transactionId }
             TransactionDetailDialog(
@@ -318,6 +362,7 @@ private fun AuthenticatedShell(
                     viewModel.deleteTransaction(toDelete)
                 },
                 onDismiss = { selectedDetailTxId = null },
+                masterConfig = receiptMasterConfig,
             )
         }
 
@@ -358,6 +403,7 @@ private fun AuthenticatedShell(
                 receiptSettings = receiptSettings,
                 transaction = payload.transaction,
                 details = payload.details,
+                masterConfig = receiptMasterConfig,
                 onUpdatePayment = { method -> viewModel.updatePayment(payload.transaction, method) },
                 onDismiss = { viewModel.closeReceipt() },
             )
@@ -472,6 +518,7 @@ private fun AuthenticatedShell(
                                 onOpenTransaction = { selectedDetailTxId = it.transactionId },
                                 onMarkCompleted = { viewModel.markTransactionCompleted(it) },
                                 onConfirmHandover = { tx, method -> viewModel.confirmOrderHandover(tx, method) },
+                                easterEggEnabled = easterEggEnabled,
                             )
                             MainDestination.TRANSAKSI -> TransactionScreen(
                                 identity = identity,
@@ -480,7 +527,7 @@ private fun AuthenticatedShell(
                                 existingTransactions = transactions,
                                 appSettings = appSettings,
                                 isSaving = isSaving,
-                                onSubmitTransaction = { cust, name, wa, addr, items, method, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount, onDone ->
+                                onSubmitTransaction = { cust, name, wa, addr, items, method, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount, txDate, photoUri, onDone ->
                                     viewModel.createTransaction(
                                         selectedCustomer = cust,
                                         customerName = name,
@@ -495,8 +542,11 @@ private fun AuthenticatedShell(
                                         deliveryFee = deliveryFee,
                                         expressFee = expressFee,
                                         dpAmount = dpAmount,
+                                        transactionDate = txDate,
+                                        scalePhotoUri = photoUri,
                                     ) { _, _ -> onDone() }
                                 },
+                                easterEggEnabled = easterEggEnabled,
                             )
                             MainDestination.PENGELUARAN -> ExpensesScreen(
                                 appSettings = appSettings,
@@ -507,6 +557,7 @@ private fun AuthenticatedShell(
                                 },
                                 onDeleteExpense = { viewModel.deleteExpense(it) },
                                 onBack = null,
+                                easterEggEnabled = easterEggEnabled,
                             )
                             MainDestination.RIWAYAT -> HistoryScreen(
                                 identity = identity,
@@ -535,6 +586,7 @@ private fun AuthenticatedShell(
                                 },
                                 onOpenTransaction = { selectedDetailTxId = it.transactionId },
                                 onBack = { currentDest = MainDestination.LAINNYA },
+                                easterEggEnabled = easterEggEnabled,
                             )
                             MainDestination.LAPORAN -> ReportsScreen(
                                 identity = identity,
@@ -548,6 +600,8 @@ private fun AuthenticatedShell(
                             MainDestination.PENGATURAN -> SettingsScreen(
                                 identity = identity,
                                 receiptSettings = receiptSettings,
+                                receiptMasterConfig = receiptMasterConfig,
+                                onSaveReceiptMasterConfig = { viewModel.saveReceiptMasterConfig(it) },
                                 notificationSettings = notificationSettings,
                                 fontSettings = fontSettings,
                                 appSettings = appSettings,
@@ -585,12 +639,14 @@ private fun AuthenticatedShell(
                                 onRestoreBackupJson = { viewModel.restoreBackupJson(it) },
                                 soundEffectsEnabled = soundEffectsEnabled,
                                 onToggleSoundEffects = { viewModel.setSoundEffectsEnabled(it) },
+                                easterEggEnabled = easterEggEnabled,
+                                onToggleEasterEgg = { viewModel.setEasterEggEnabled(it) },
                                 onSignOut = onSignOut,
                                 onBack = { currentDest = MainDestination.LAINNYA },
                             )
                         }
 
-                        // Subtle idle floating soap bubbles across all screens (non-interactive)
+                        // Subtle idle floating soap bubbles & animals across all screens (non-interactive)
                         val bubbleTint = when (currentDest) {
                             MainDestination.PENGELUARAN -> Color(0xFFF4A9C1)
                             MainDestination.RIWAYAT -> Color(0xFFA78BFA)
@@ -599,7 +655,7 @@ private fun AuthenticatedShell(
                             MainDestination.LAINNYA -> Color(0xFF94A3B8)
                             else -> Color(0xFF38BDF8)
                         }
-                        FloatingLaundryBubbles(tintColor = bubbleTint)
+                        FloatingLaundryBubbles(tintColor = bubbleTint, enabled = easterEggEnabled)
 
                         // Error Banner overlay if Firestore error occurred
                         if (!uiError.isNullOrBlank()) {
@@ -631,6 +687,7 @@ private fun AuthenticatedShell(
                     }
                 }
             }
+        }
         }
     }
 }

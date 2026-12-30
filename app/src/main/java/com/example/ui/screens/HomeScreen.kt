@@ -126,9 +126,10 @@ fun HomeScreen(
     onOpenTransaction: (LaundryTransaction) -> Unit,
     onMarkCompleted: (LaundryTransaction) -> Unit,
     onConfirmHandover: (LaundryTransaction, BusinessRules.HandoverMethod) -> Unit = { tx, _ -> onMarkCompleted(tx) },
+    easterEggEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
-    var selectedPeriod by remember { mutableStateOf(DateFilterPeriod.BULAN_INI) }
+    var selectedPeriod by remember { mutableStateOf(DateFilterPeriod.HARI_INI) }
     var startDate by remember { mutableStateOf(BusinessRules.currentMonthPrefix() + "-01") }
     var endDate by remember { mutableStateOf(BusinessRules.todayDateStr()) }
     var pendingComplete by remember { mutableStateOf<LaundryTransaction?>(null) }
@@ -864,7 +865,7 @@ private fun BerandaOrderCard(
                     )
                     if (details.isEmpty()) {
                         Text(
-                            text = "Jatuh tempo: ${BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr)}",
+                            text = "Estimasi selesai: ${BusinessRules.formatReadableDate(dueInfo.dueDateStr)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = SlateMuted,
                         )
@@ -887,7 +888,7 @@ private fun BerandaOrderCard(
                         }
                     }
                     Text(
-                        text = "${BusinessRules.formatDateTimeWib(dueInfo.dueDateStr, dueInfo.dueTimeStr)} • ${dueInfo.remainingLabel}",
+                        text = "Estimasi: ${BusinessRules.formatReadableDate(dueInfo.dueDateStr)} • ${dueInfo.remainingLabel}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = accentColor,
                         maxLines = 1,

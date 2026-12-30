@@ -356,6 +356,7 @@ class MamaDibaRepository(
         deliveryFee: Long = 0L,
         expressFee: Long = 0L,
         dpAmount: Long = 0L,
+        transactionDateOverride: String? = null,
     ): Result<Pair<LaundryTransaction, List<TransactionDetail>>> = runCatchingFirestore(
         OperationType.CREATE,
         "transactions"
@@ -366,13 +367,19 @@ class MamaDibaRepository(
         require(lineItems.isNotEmpty()) { "Pilih minimal 1 layanan laundry." }
         require(lineItems.all { it.quantity > 0.0 }) { "Jumlah layanan harus lebih dari 0." }
 
-        val dateKey = BusinessRules.currentDateKey()
-        val txDate = BusinessRules.todayDateStr()
+        val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        val txDate = transactionDateOverride?.trim()?.takeIf { dateRegex.matches(it) }
+            ?: BusinessRules.todayDateStr()
+        val dateKey = if (txDate.length == 10) {
+            txDate.substring(2, 4) + txDate.substring(5, 7) + txDate.substring(8, 10)
+        } else {
+            BusinessRules.currentDateKey()
+        }
         val txTime = BusinessRules.currentTimeStr()
-        val targetDelivery = if (deliveryDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) {
+        val targetDelivery = if (dateRegex.matches(deliveryDate)) {
             deliveryDate
         } else {
-            BusinessRules.addDaysToDate(txDate, 2)
+            BusinessRules.addDaysToDate(txDate, 3)
         }
 
         val safeDiscount = discount.coerceIn(0L, 100_000_000L)

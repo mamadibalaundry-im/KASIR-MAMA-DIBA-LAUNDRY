@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -121,8 +122,10 @@ fun BlinkingLedDot(
 @Composable
 fun FloatingLaundryBubbles(
     tintColor: Color = Color(0xFF38BDF8),
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    if (!enabled) return
     val transition = rememberInfiniteTransition(label = "idleBubbles")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -247,6 +250,8 @@ fun FloatingLaundryBubbles(
  * Automatically rotates to a new random message every few seconds with smooth animation,
  * and can also be tapped anytime to open the full quote dialog.
  */
+val LocalEasterEggEnabled = compositionLocalOf { true }
+
 @Composable
 fun EasterEggQuoteBanner(
     accentColor: Color,
@@ -254,9 +259,10 @@ fun EasterEggQuoteBanner(
     borderColor: Color = accentColor.copy(alpha = 0.22f),
     textColor: Color = Color(0xFF334155),
     sparkleColor: Color = Color(0xFFF59E0B),
-    autoRotateMillis: Long = 6_500L,
+    autoRotateMillis: Long = 13_000L,
     modifier: Modifier = Modifier,
 ) {
+    if (!LocalEasterEggEnabled.current) return
     var currentMsg by remember { mutableStateOf(EasterEggCatalog.randomMessage()) }
     var showDialog by remember { mutableStateOf(false) }
 

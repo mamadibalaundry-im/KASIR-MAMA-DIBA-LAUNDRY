@@ -106,7 +106,9 @@ import com.example.ui.theme.SlateText
 import com.example.ui.theme.TierKing
 import com.example.ui.theme.TierPlatinum
 import com.example.ui.theme.TierQueen
+import com.example.util.AppLocalPrefs
 import com.example.util.ReceiptAndExportUtil
+import com.example.util.ReceiptMasterConfig
 import java.util.Calendar
 import java.util.Locale
 
@@ -364,19 +366,24 @@ fun ReceiptPreviewDialog(
     receiptSettings: ReceiptSettings,
     transaction: LaundryTransaction,
     details: List<TransactionDetail>,
+    masterConfig: ReceiptMasterConfig = ReceiptMasterConfig(),
     onUpdatePayment: (PaymentMethod) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     var showImageMode by remember { mutableStateOf(receiptSettings.imageReceiptEnabled && !receiptSettings.textReceiptEnabled) }
 
-    val receiptText = remember(identity, receiptSettings, transaction, details) {
-        BusinessRules.buildReceiptText(identity, receiptSettings, transaction, details)
+    val scalePhotoUri = remember(transaction.transactionId) {
+        AppLocalPrefs.getScalePhotoUri(context, transaction.transactionId)
     }
 
-    val receiptBitmap: Bitmap? = remember(showImageMode, identity, receiptSettings, transaction, details) {
+    val receiptText = remember(identity, receiptSettings, transaction, details, masterConfig) {
+        BusinessRules.buildReceiptText(identity, receiptSettings, transaction, details, masterConfig)
+    }
+
+    val receiptBitmap: Bitmap? = remember(showImageMode, identity, receiptSettings, transaction, details, masterConfig) {
         if (receiptSettings.imageReceiptEnabled) {
-            ReceiptAndExportUtil.generateReceiptBitmap(identity, receiptSettings, transaction, details)
+            ReceiptAndExportUtil.generateReceiptBitmap(identity, receiptSettings, transaction, details, masterConfig)
         } else null
     }
 
@@ -530,7 +537,12 @@ fun ReceiptPreviewDialog(
                 ) {
                     Button(
                         onClick = {
-                            ReceiptAndExportUtil.openWhatsAppReceipt(context, transaction.customerWhatsapp, receiptText)
+                            ReceiptAndExportUtil.openWhatsAppReceiptWithOptionalPhoto(
+                                context,
+                                transaction.customerWhatsapp,
+                                receiptText,
+                                scalePhotoUri,
+                            )
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = PayTunai),
                         modifier = Modifier
@@ -540,7 +552,10 @@ fun ReceiptPreviewDialog(
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Teruskan Nota via WhatsApp")
+                        Text(
+                            if (scalePhotoUri != null) "Kirim Nota + Foto Timbangan via WA"
+                            else "Teruskan Nota via WhatsApp"
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

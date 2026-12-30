@@ -1,7 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,9 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -50,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +74,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.AppSettings
 import com.example.data.BusinessIdentity
 import com.example.data.BusinessRules
@@ -79,6 +96,7 @@ import com.example.ui.theme.PayUnpaid
 import com.example.ui.theme.PayUnpaidBg
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SlateMuted
+import com.example.util.AppLocalPrefs
 import java.util.UUID
 
 private val TxPageBg = Color(0xFFF3F8FD)
@@ -111,8 +129,11 @@ fun TransactionScreen(
         deliveryFee: Long,
         expressFee: Long,
         dpAmount: Long,
+        transactionDate: String,
+        scalePhotoUri: Uri?,
         onDone: () -> Unit,
     ) -> Unit,
+    easterEggEnabled: Boolean = true,
 ) {
     val context = LocalContext.current
     val activeServices = remember(services) {
@@ -128,10 +149,11 @@ fun TransactionScreen(
     var isNewCustomerExpanded by remember { mutableStateOf(false) }
 
     var selectedService by remember(activeServices) { mutableStateOf(activeServices.first()) }
-    var qtyInput by remember { mutableStateOf("1") }
+    var qtyInput by remember { mutableStateOf("") }
     var unitPriceInput by remember(selectedService) { mutableStateOf(selectedService.price.toString()) }
     val cartItems = remember { mutableStateListOf<CartLineItem>() }
 
+    var transactionDate by remember { mutableStateOf(BusinessRules.todayDateStr()) }
     var deliveryDate by remember(appSettings.defaultDeliveryDays) {
         mutableStateOf(
             BusinessRules.addDaysToDate(
@@ -143,8 +165,59 @@ fun TransactionScreen(
     var selectedPayment by remember { mutableStateOf(PaymentMethod.TUNAI) }
     var notesInput by remember { mutableStateOf("") }
     var dpInput by remember { mutableStateOf("") }
+    var scalePhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var duplicateMatch by remember { mutableStateOf<LaundryTransaction?>(null) }
     var validationMsg by remember { mutableStateOf<String?>(null) }
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scalePhotoUri = uri
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { saved ->
+        if (saved && pendingCameraUri != null) {
+            scalePhotoUri = pendingCameraUri
+        }
+        pendingCameraUri = null
+    }
+
+    fun launchCameraCapture() {
+        try {
+            val (_, uri) = AppLocalPrefs.createTempCameraPhotoUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        } catch (_: Exception) {
+            pendingCameraUri = null
+            Toast.makeText(context, "Tidak dapat membuka kamera di perangkat ini.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            Toast.makeText(context, "Izin kamera diperlukan untuk memotret timbangan.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val scalePhotoThumb: Bitmap? = remember(scalePhotoUri) {
+        scalePhotoUri?.let { uri ->
+            try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
 
     val matchingCustomers = remember(customers, customerQuery) {
         val q = customerQuery.trim()
@@ -178,16 +251,19 @@ fun TransactionScreen(
         whatsappInput = ""
         addressInput = ""
         isNewCustomerExpanded = false
-        qtyInput = "1"
+        qtyInput = ""
         unitPriceInput = selectedService.price.toString()
         cartItems.clear()
         selectedPayment = PaymentMethod.TUNAI
         notesInput = ""
         dpInput = ""
+        scalePhotoUri = null
         duplicateMatch = null
         validationMsg = null
+        val today = BusinessRules.todayDateStr()
+        transactionDate = today
         deliveryDate = BusinessRules.addDaysToDate(
-            BusinessRules.todayDateStr(),
+            today,
             appSettings.defaultDeliveryDays.toInt(),
         )
     }
@@ -208,6 +284,8 @@ fun TransactionScreen(
             0L,
             0L,
             dpVal,
+            transactionDate,
+            scalePhotoUri,
         ) {
             resetForm()
         }
@@ -289,12 +367,14 @@ fun TransactionScreen(
             }
         }
 
-        // 1b. Breathing Easter Egg Quote Banner (6,480 unique messages)
-        item {
-            EasterEggQuoteBanner(
-                accentColor = TxBluePrimary,
-                borderColor = TxCardBorder,
-            )
+        // 1b. Breathing Easter Egg Quote Banner
+        if (easterEggEnabled) {
+            item {
+                EasterEggQuoteBanner(
+                    accentColor = TxBluePrimary,
+                    borderColor = TxCardBorder,
+                )
+            }
         }
 
         // 2. Title: PESANAN BARU
@@ -597,6 +677,7 @@ fun TransactionScreen(
                                 OutlinedTextField(
                                     value = qtyInput,
                                     onValueChange = { qtyInput = it.replace(',', '.') },
+                                    placeholder = { Text("Contoh: 3", color = SlateMuted) },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
                                     colors = fieldColors,
@@ -761,7 +842,7 @@ fun TransactionScreen(
                                         quantity = qty,
                                     )
                                 )
-                                qtyInput = "1"
+                                qtyInput = ""
                                 unitPriceInput = selectedService.price.toString()
                                 validationMsg = null
                             },
@@ -870,20 +951,144 @@ fun TransactionScreen(
                             )
                         }
 
-                        // Target Kirim selector
-                        OutlinedButton(
-                            onClick = { showDatePickerDialog(context, deliveryDate) { deliveryDate = it } },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, TxCardBorder),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        // Tanggal Input (default hari ini) & Estimasi Selesai
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Target Kirim: ${BusinessRules.formatReadableDate(deliveryDate)}",
-                                color = TxNavy,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                            OutlinedButton(
+                                onClick = {
+                                    showDatePickerDialog(context, transactionDate) { picked ->
+                                        transactionDate = picked
+                                        deliveryDate = BusinessRules.addDaysToDate(
+                                            picked,
+                                            appSettings.defaultDeliveryDays.toInt(),
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, TxCardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tx_input_date_button"),
+                            ) {
+                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Masuk: ${BusinessRules.formatReadableDate(transactionDate).take(6)}",
+                                    color = TxNavy,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showDatePickerDialog(context, deliveryDate) { deliveryDate = it } },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, TxCardBorder),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tx_delivery_date_button"),
+                            ) {
+                                Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "Selesai: ${BusinessRules.formatReadableDate(deliveryDate).take(6)}",
+                                    color = TxNavy,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        // Optional Foto Hasil Timbangan (Kamera / Galeri -> ikut terkirim bersama nota WA)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = TxItemBg,
+                            border = BorderStroke(1.dp, if (scalePhotoUri != null) TxBluePrimary.copy(alpha = 0.45f) else TxCardBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Foto Hasil Timbangan (Opsional • ikut terkirim ke WA)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = TxNavy,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val hasCam = ContextCompat.checkSelfPermission(
+                                                context, Manifest.permission.CAMERA
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (hasCam) launchCameraCapture()
+                                            else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tx_photo_camera_button"),
+                                    ) {
+                                        Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Kamera", color = TxNavy, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            galleryLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("tx_photo_gallery_button"),
+                                    ) {
+                                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Galeri", color = TxNavy, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                }
+                                if (scalePhotoThumb != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp)),
+                                    ) {
+                                        Image(
+                                            bitmap = scalePhotoThumb.asImageBitmap(),
+                                            contentDescription = "Foto timbangan terlampir",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(140.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.62f),
+                                            shape = RoundedCornerShape(50.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(8.dp)
+                                                .heightIn(min = 48.dp)
+                                                .clip(RoundedCornerShape(50.dp))
+                                                .clickable { scalePhotoUri = null }
+                                                .testTag("tx_photo_remove_button"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Filled.DeleteOutline, contentDescription = "Hapus foto", tint = PureWhite, modifier = Modifier.size(16.dp))
+                                                Text("Hapus", color = PureWhite, style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         HorizontalDivider(color = TxCardBorder)
@@ -902,13 +1107,6 @@ fun TransactionScreen(
                                 text = BusinessRules.formatRupiahCompact(grandTotal),
                                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                                 color = TxBluePrimary,
-                            )
-                        }
-                        if (roundingDiff != 0L) {
-                            Text(
-                                text = "Subtotal ${BusinessRules.formatRupiahCompact(subtotal)} • Pembulatan ${if (roundingDiff > 0) "+" else ""}${BusinessRules.formatRupiahCompact(roundingDiff)} (<Rp400 turun, ≥Rp400 naik)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SlateMuted,
                             )
                         }
 
