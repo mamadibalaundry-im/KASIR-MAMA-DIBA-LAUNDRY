@@ -248,4 +248,37 @@ class DueDateAndWhatsAppTest {
         assertTrue("WHALE" in names)
         assertTrue("LION" in names)
     }
+
+    @Test
+    fun calculateEstimatedDeliveryDate_honorsServiceSpeedAndClosingHour() {
+        assertEquals(
+            "2027-01-05",
+            BusinessRules.calculateEstimatedDeliveryDate("2027-01-02", "10:00", isExpress = false)
+        )
+        assertEquals(
+            "2027-01-03",
+            BusinessRules.calculateEstimatedDeliveryDate("2027-01-02", "10:00", isExpress = true)
+        )
+        // Entered at 21:00 WIB (>20:00 closing hour) -> rolls target to next morning 06:00 WIB
+        assertEquals(
+            "2027-01-06",
+            BusinessRules.calculateEstimatedDeliveryDate("2027-01-02", "21:00", isExpress = false)
+        )
+        assertEquals(
+            "2027-01-04",
+            BusinessRules.calculateEstimatedDeliveryDate("2027-01-02", "21:00", isExpress = true)
+        )
+    }
+
+    @Test
+    fun calculateDueDateInfo_respectsCustomDeliveryDateAndDayDiff() {
+        val tx = sampleTx(date = "2027-01-02", time = "10:00").copy(deliveryDate = "2027-01-07")
+        val now = BusinessRules.parseOrderDateTimeMillis("2027-01-03", "10:00")
+        val info = BusinessRules.calculateDueDateInfo(tx, listOf(regulerDetail(tx.transactionId)), now)
+
+        assertEquals("2027-01-07", info.dueDateStr)
+        assertEquals("5 hari", info.estimateDayLabel)
+        assertFalse(info.isOverdue)
+        assertFalse(info.isDueToday)
+    }
 }

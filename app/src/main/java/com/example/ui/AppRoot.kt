@@ -467,13 +467,14 @@ private fun AuthenticatedShell(
                 services = services,
                 appSettings = appSettings,
                 isSaving = isSaving,
-                onSave = { name, wa, items, method, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount ->
+                onSave = { name, wa, items, method, txDate, delDate, notes, pieceCount, discount, deliveryFee, expressFee, dpAmount ->
                     viewModel.updateOrder(
                         existingTx = tx,
                         customerName = name,
                         customerWhatsapp = wa,
                         updatedItems = items,
                         paymentMethod = method,
+                        transactionDate = txDate,
                         deliveryDate = delDate,
                         notes = notes,
                         pieceCount = pieceCount,

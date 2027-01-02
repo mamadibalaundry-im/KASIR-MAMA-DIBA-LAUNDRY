@@ -305,23 +305,51 @@ object BusinessRules {
         return "$readableDate, $cleanTime WIB"
     }
 
-    fun calculateDueDateInfo(
-        tx: LaundryTransaction,
-        details: List<TransactionDetail>,
-        nowMillis: Long = System.currentTimeMillis(),
-    ): DueDateInfo {
-        val isExpress = isExpressOrder(tx, details)
+    fun daysBetweenDates(startDateStr: String, endDateStr: String): Int {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = WIB_TIME_ZONE
+            isLenient = false
+        }
+        return try {
+            val s = fmt.parse(startDateStr)?.time ?: return 0
+            val e = fmt.parse(endDateStr)?.time ?: return 0
+            Math.round((e - s).toDouble() / (24L * HOUR_MILLIS).toDouble()).toInt()
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    /**
+     * Computes the estimated completion date (YYYY-MM-DD, Asia/Jakarta) using:
+     * - Express: +24 hours from entered date/time
+     * - Reguler: +72 hours from entered date/time
+     * - Store closing rule: if target ready time falls after 20:00 WIB -> next day 06:00 WIB;
+     *   if before 06:00 WIB -> same day 06:00 WIB.
+     */
+    fun calculateEstimatedDeliveryDate(
+        enteredDateStr: String,
+        enteredTimeStr: String = currentTimeStr(),
+        isExpress: Boolean = false,
+    ): String {
         val speed = if (isExpress) ServiceSpeed.EXPRESS else ServiceSpeed.REGULER
-        val enteredDate = tx.transactionDate.ifBlank { todayDateStr(Date(nowMillis)) }
-        val enteredTime = tx.transactionTime.ifBlank { "09:00" }
-        val enteredMillis = parseOrderDateTimeMillis(enteredDate, enteredTime)
-        val rawDueMillis = enteredMillis + (speed.maxHours * HOUR_MILLIS)
-        // Store closing rule: if target ready time falls after 20:00 WIB or before 06:00 WIB,
-        // roll forward to the next opening morning at 06:00 WIB.
+        val enteredMillis = parseOrderDateTimeMillis(enteredDateStr, enteredTimeStr)
+        val dueMillis = applyStoreClosingRule(enteredMillis + (speed.maxHours * HOUR_MILLIS))
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = WIB_TIME_ZONE }
+        return dateFmt.format(Date(dueMillis))
+    }
+
+    fun isAfterClosingHour(timeStr: String): Boolean {
+        val match = Regex("^(\\d{1,2}):(\\d{2})").find(timeStr.trim()) ?: return false
+        val hour = match.groupValues[1].toIntOrNull() ?: return false
+        val minute = match.groupValues[2].toIntOrNull() ?: return false
+        return hour > STORE_CLOSE_HOUR || (hour == STORE_CLOSE_HOUR && minute > 0)
+    }
+
+    private fun applyStoreClosingRule(rawDueMillis: Long): Long {
         val cal = Calendar.getInstance(WIB_TIME_ZONE).apply { timeInMillis = rawDueMillis }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val minute = cal.get(Calendar.MINUTE)
-        val dueMillis = when {
+        return when {
             hour > STORE_CLOSE_HOUR || (hour == STORE_CLOSE_HOUR && minute > 0) -> {
                 cal.add(Calendar.DAY_OF_YEAR, 1)
                 cal.set(Calendar.HOUR_OF_DAY, STORE_OPEN_HOUR)
@@ -339,12 +367,34 @@ object BusinessRules {
             }
             else -> rawDueMillis
         }
+    }
+
+    fun calculateDueDateInfo(
+        tx: LaundryTransaction,
+        details: List<TransactionDetail>,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): DueDateInfo {
+        val isExpress = isExpressOrder(tx, details)
+        val speed = if (isExpress) ServiceSpeed.EXPRESS else ServiceSpeed.REGULER
+        val enteredDate = tx.transactionDate.ifBlank { todayDateStr(Date(nowMillis)) }
+        val enteredTime = tx.transactionTime.ifBlank { "09:00" }
+        val enteredMillis = parseOrderDateTimeMillis(enteredDate, enteredTime)
+        val defaultDueMillis = applyStoreClosingRule(enteredMillis + (speed.maxHours * HOUR_MILLIS))
 
         val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = WIB_TIME_ZONE }
         val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply { timeZone = WIB_TIME_ZONE }
-        val dueDate = Date(dueMillis)
-        val dueDateStr = dateFmt.format(dueDate)
-        val dueTimeStr = timeFmt.format(dueDate)
+        val defaultDueDateStr = dateFmt.format(Date(defaultDueMillis))
+        val defaultDueTimeStr = timeFmt.format(Date(defaultDueMillis))
+
+        val hasCustomDeliveryDate = tx.deliveryDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$")) &&
+            tx.deliveryDate != defaultDueDateStr
+        val dueDateStr = if (hasCustomDeliveryDate) tx.deliveryDate else defaultDueDateStr
+        val dueTimeStr = defaultDueTimeStr
+        val dueMillis = if (hasCustomDeliveryDate) {
+            parseOrderDateTimeMillis(dueDateStr, dueTimeStr)
+        } else {
+            defaultDueMillis
+        }
         val todayStr = dateFmt.format(Date(nowMillis))
 
         val isOverdue = nowMillis > dueMillis
@@ -355,6 +405,12 @@ object BusinessRules {
             "Terlambat ${formatDurationMinutes(absMinutes.coerceAtLeast(1L))}"
         } else {
             "Sisa ${formatDurationMinutes(absMinutes)}"
+        }
+        val estimateDayLabel = if (hasCustomDeliveryDate) {
+            val d = daysBetweenDates(enteredDate, dueDateStr).coerceAtLeast(0)
+            "$d hari"
+        } else {
+            speed.durationDayLabel
         }
 
         return DueDateInfo(
@@ -370,6 +426,7 @@ object BusinessRules {
             isDueToday = isDueToday,
             diffMinutes = rawDiffMinutes,
             remainingLabel = remainingLabel,
+            estimateDayLabel = estimateDayLabel,
         )
     }
 

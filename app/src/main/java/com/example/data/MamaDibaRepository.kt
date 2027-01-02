@@ -772,6 +772,7 @@ class MamaDibaRepository(
         customerWhatsapp: String,
         updatedItems: List<TransactionDetail>,
         paymentMethod: PaymentMethod,
+        transactionDate: String = existingTx.transactionDate,
         deliveryDate: String = existingTx.deliveryDate,
         notes: String = existingTx.notes,
         pieceCount: Long = existingTx.pieceCount,
@@ -786,7 +787,9 @@ class MamaDibaRepository(
         requireAuthorizedUser()
         val cleanName = customerName.trim()
         val cleanWa = customerWhatsapp.trim().take(30)
-        val safeDelivery = if (deliveryDate.matches(Regex("^\\d{4}-\\d{2}-\\d{2}$"))) deliveryDate else existingTx.deliveryDate
+        val dateRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+        val safeTxDate = if (dateRegex.matches(transactionDate)) transactionDate else existingTx.transactionDate
+        val safeDelivery = if (dateRegex.matches(deliveryDate)) deliveryDate else existingTx.deliveryDate
         val safeNotes = notes.trim().take(400)
         val safePieces = pieceCount.coerceIn(0L, 10_000L)
         val safeDiscount = discount.coerceIn(0L, 100_000_000L)
@@ -814,6 +817,7 @@ class MamaDibaRepository(
         batch.update(
             txRef,
             mapOf(
+                "transactionDate" to safeTxDate,
                 "customerName" to cleanName.take(100),
                 "customerWhatsapp" to cleanWa,
                 "subtotal" to subtotal,
@@ -858,6 +862,7 @@ class MamaDibaRepository(
         batch.commit().await()
 
         val updatedTx = existingTx.copy(
+            transactionDate = safeTxDate,
             customerName = cleanName,
             customerWhatsapp = cleanWa,
             subtotal = subtotal,

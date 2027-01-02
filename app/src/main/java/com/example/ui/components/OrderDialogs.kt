@@ -930,6 +930,7 @@ fun EditOrderDialog(
         customerWhatsapp: String,
         updatedItems: List<TransactionDetail>,
         paymentMethod: PaymentMethod,
+        transactionDate: String,
         deliveryDate: String,
         notes: String,
         pieceCount: Long,
@@ -943,7 +944,13 @@ fun EditOrderDialog(
     val context = LocalContext.current
     var customerName by remember(transaction) { mutableStateOf(transaction.customerName) }
     var customerWa by remember(transaction) { mutableStateOf(transaction.customerWhatsapp) }
-    var deliveryDate by remember(transaction) { mutableStateOf(transaction.deliveryDate.ifBlank { BusinessRules.todayDateStr() }) }
+    var transactionDate by remember(transaction) {
+        mutableStateOf(transaction.transactionDate.ifBlank { BusinessRules.todayDateStr() })
+    }
+    var deliveryDate by remember(transaction) {
+        mutableStateOf(transaction.deliveryDate.ifBlank { BusinessRules.todayDateStr() })
+    }
+    var hasManualDeliveryDate by remember(transaction) { mutableStateOf(false) }
     var notes by remember(transaction) { mutableStateOf(transaction.notes) }
     var pieceCountText by remember(transaction) { mutableStateOf(if (transaction.pieceCount > 0L) transaction.pieceCount.toString() else "") }
     var discountText by remember(transaction) { mutableStateOf(if (transaction.discount > 0L) transaction.discount.toString() else "") }
@@ -1069,23 +1076,108 @@ fun EditOrderDialog(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    val currentIsExpress = (expressFeeVal > 0L) ||
+                        lines.any { it.serviceName.contains("express", ignoreCase = true) }
+                    val estDayDiff = BusinessRules.daysBetweenDates(transactionDate, deliveryDate).coerceAtLeast(0)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = DlgBlueSoft,
+                            border = BorderStroke(1.dp, DlgBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 58.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showDatePickerDialog(context, transactionDate) { picked ->
+                                        transactionDate = picked
+                                        if (!hasManualDeliveryDate) {
+                                            deliveryDate = BusinessRules.calculateEstimatedDeliveryDate(
+                                                enteredDateStr = picked,
+                                                enteredTimeStr = transaction.transactionTime.ifBlank { "09:00" },
+                                                isExpress = currentIsExpress,
+                                            )
+                                        }
+                                    }
+                                }
+                                .testTag("edit_order_tx_date_button"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(14.dp), tint = DlgBlue)
+                                    Text("Tanggal Pesan", style = MaterialTheme.typography.labelSmall, color = SlateMuted)
+                                }
+                                Text(
+                                    text = BusinessRules.formatReadableDate(transactionDate),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = DlgNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = DlgBlueSoft,
+                            border = BorderStroke(1.dp, DlgBlue.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 58.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showDatePickerDialog(context, deliveryDate) { picked ->
+                                        deliveryDate = picked
+                                        hasManualDeliveryDate = true
+                                    }
+                                }
+                                .testTag("edit_order_delivery_date_button"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = DlgBlue)
+                                    Text("Estimasi Selesai", style = MaterialTheme.typography.labelSmall, color = DlgBlue)
+                                }
+                                Text(
+                                    text = BusinessRules.formatReadableDate(deliveryDate),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = DlgNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (currentIsExpress) {
+                            "Layanan Express (1 hari) • Selisih $estDayDiff hari"
+                        } else {
+                            "Layanan Reguler (3 hari) • Selisih $estDayDiff hari"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SlateMuted,
+                    )
+
                     Text("Nama Pelanggan", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = DlgNavy)
                     OutlinedTextField(value = customerName, onValueChange = { customerName = it; errorMsg = null }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
 
                     Text("Nomor WhatsApp", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = DlgNavy)
                     OutlinedTextField(value = customerWa, onValueChange = { customerWa = it }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-
-                    if (appSettings.enableFullOrderEdit) {
-                        OutlinedButton(
-                            onClick = { showDatePickerDialog(context, deliveryDate) { deliveryDate = it } },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) {
-                            Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp), tint = DlgBlue)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Target Kirim: ${BusinessRules.formatReadableDate(deliveryDate)}", color = DlgNavy)
-                        }
-                    }
 
                     if (appSettings.enableOrderNotesAndPieces) {
                         OutlinedTextField(
@@ -1267,6 +1359,7 @@ fun EditOrderDialog(
                                 customerWa,
                                 built,
                                 selectedPayment,
+                                transactionDate,
                                 deliveryDate,
                                 notes,
                                 pieceCountText.toLongOrNull() ?: 0L,

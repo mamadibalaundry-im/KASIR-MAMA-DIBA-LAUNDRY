@@ -202,7 +202,7 @@ data class FontSettings(
 @IgnoreExtraProperties
 data class AppSettings(
     val settingKey: String = "appSettings",
-    val defaultDeliveryDays: Long = 2L,
+    val defaultDeliveryDays: Long = 3L,
     val showChartByDefault: Boolean = false,
     val lastBackupAt: String = "",
     val googleSheetUrl: String = "",

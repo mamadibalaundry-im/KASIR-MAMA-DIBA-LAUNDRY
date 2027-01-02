@@ -321,7 +321,7 @@ service cloud.firestore {
                        incoming().orderNumber == existing().orderNumber &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'customerName', 'customerWhatsapp', 'subtotal', 'total', 'amountPaid',
+                         'transactionDate', 'customerName', 'customerWhatsapp', 'subtotal', 'total', 'amountPaid',
                          'paymentMethod', 'paymentStatus', 'deliveryDate', 'completed',
                          'notes', 'pieceCount', 'discount', 'deliveryFee', 'expressFee', 'updatedAt'
                        ]);

@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -154,13 +155,30 @@ fun TransactionScreen(
     val cartItems = remember { mutableStateListOf<CartLineItem>() }
 
     var transactionDate by remember { mutableStateOf(BusinessRules.todayDateStr()) }
-    var deliveryDate by remember(appSettings.defaultDeliveryDays) {
+    var isDeliveryManuallySet by remember { mutableStateOf(false) }
+    val hasExpressItem = cartItems.any { it.service.name.contains("express", ignoreCase = true) }
+    val isExpressSelected = if (cartItems.isNotEmpty()) {
+        hasExpressItem
+    } else {
+        selectedService.name.contains("express", ignoreCase = true)
+    }
+    var deliveryDate by remember {
         mutableStateOf(
-            BusinessRules.addDaysToDate(
-                BusinessRules.todayDateStr(),
-                appSettings.defaultDeliveryDays.toInt(),
+            BusinessRules.calculateEstimatedDeliveryDate(
+                enteredDateStr = BusinessRules.todayDateStr(),
+                enteredTimeStr = BusinessRules.currentTimeStr(),
+                isExpress = selectedService.name.contains("express", ignoreCase = true),
             )
         )
+    }
+    LaunchedEffect(transactionDate, isExpressSelected, isDeliveryManuallySet) {
+        if (!isDeliveryManuallySet) {
+            deliveryDate = BusinessRules.calculateEstimatedDeliveryDate(
+                enteredDateStr = transactionDate,
+                enteredTimeStr = BusinessRules.currentTimeStr(),
+                isExpress = isExpressSelected,
+            )
+        }
     }
     var selectedPayment by remember { mutableStateOf(PaymentMethod.TUNAI) }
     var notesInput by remember { mutableStateOf("") }
@@ -262,9 +280,11 @@ fun TransactionScreen(
         validationMsg = null
         val today = BusinessRules.todayDateStr()
         transactionDate = today
-        deliveryDate = BusinessRules.addDaysToDate(
-            today,
-            appSettings.defaultDeliveryDays.toInt(),
+        isDeliveryManuallySet = false
+        deliveryDate = BusinessRules.calculateEstimatedDeliveryDate(
+            enteredDateStr = today,
+            enteredTimeStr = BusinessRules.currentTimeStr(),
+            isExpress = selectedService.name.contains("express", ignoreCase = true),
         )
     }
 
@@ -384,6 +404,166 @@ fun TransactionScreen(
                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                 color = TxBluePrimary,
             )
+        }
+
+        // 2b. Tanggal Pesan & Estimasi Selesai di bagian atas agar langsung terlihat & mudah diubah
+        item {
+            val estDays = BusinessRules.daysBetweenDates(transactionDate, deliveryDate).coerceAtLeast(0)
+            val nowTime = BusinessRules.currentTimeStr()
+            val afterClose = BusinessRules.isAfterClosingHour(nowTime)
+            val speedLabel = if (isExpressSelected) "Express (1 hari)" else "Reguler (3 hari)"
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, TxCardBorder),
+                modifier = Modifier.fillMaxWidth().testTag("tx_dates_top_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = TxItemBg,
+                            border = BorderStroke(1.dp, TxCardBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 60.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showDatePickerDialog(context, transactionDate) { picked ->
+                                        transactionDate = picked
+                                        if (!isDeliveryManuallySet) {
+                                            deliveryDate = BusinessRules.calculateEstimatedDeliveryDate(
+                                                enteredDateStr = picked,
+                                                enteredTimeStr = BusinessRules.currentTimeStr(),
+                                                isExpress = isExpressSelected,
+                                            )
+                                        }
+                                    }
+                                }
+                                .testTag("tx_input_date_button"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DateRange,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = TxBluePrimary,
+                                    )
+                                    Text(
+                                        text = "Tanggal Pesan",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted,
+                                    )
+                                }
+                                Text(
+                                    text = BusinessRules.formatReadableDate(transactionDate),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TxNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFEFF6FF),
+                            border = BorderStroke(1.dp, TxBluePrimary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 60.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    showDatePickerDialog(context, deliveryDate) { picked ->
+                                        deliveryDate = picked
+                                        isDeliveryManuallySet = true
+                                    }
+                                }
+                                .testTag("tx_delivery_date_button"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Schedule,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = TxBluePrimary,
+                                    )
+                                    Text(
+                                        text = "Estimasi Selesai",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TxBluePrimary,
+                                    )
+                                }
+                                Text(
+                                    text = BusinessRules.formatReadableDate(deliveryDate),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TxNavy,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val helperText = when {
+                            isDeliveryManuallySet -> "Manual ($estDays hari dari tgl pesan)"
+                            afterClose -> "Otomatis: $speedLabel • >20.00 masuk pagi berikutnya (+$estDays h)"
+                            else -> "Otomatis: $speedLabel • $estDays hari dari tgl pesan"
+                        }
+                        Text(
+                            text = helperText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SlateMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isDeliveryManuallySet) {
+                            TextButton(
+                                onClick = {
+                                    isDeliveryManuallySet = false
+                                    deliveryDate = BusinessRules.calculateEstimatedDeliveryDate(
+                                        enteredDateStr = transactionDate,
+                                        enteredTimeStr = BusinessRules.currentTimeStr(),
+                                        isExpress = isExpressSelected,
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("tx_delivery_reset_auto_button"),
+                            ) {
+                                Text(
+                                    text = "Otomatis",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TxBluePrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 3. Nama Pelanggan + Full-row Autocomplete + Nomor WhatsApp
@@ -949,57 +1129,6 @@ fun TransactionScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth().testTag("tx_notes_input"),
                             )
-                        }
-
-                        // Tanggal Input (default hari ini) & Estimasi Selesai
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    showDatePickerDialog(context, transactionDate) { picked ->
-                                        transactionDate = picked
-                                        deliveryDate = BusinessRules.addDaysToDate(
-                                            picked,
-                                            appSettings.defaultDeliveryDays.toInt(),
-                                        )
-                                    }
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, TxCardBorder),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("tx_input_date_button"),
-                            ) {
-                                Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Masuk: ${BusinessRules.formatReadableDate(transactionDate).take(6)}",
-                                    color = TxNavy,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { showDatePickerDialog(context, deliveryDate) { deliveryDate = it } },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, TxCardBorder),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("tx_delivery_date_button"),
-                            ) {
-                                Icon(Icons.Filled.Schedule, contentDescription = null, modifier = Modifier.size(16.dp), tint = TxBluePrimary)
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "Selesai: ${BusinessRules.formatReadableDate(deliveryDate).take(6)}",
-                                    color = TxNavy,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                )
-                            }
                         }
 
                         // Optional Foto Hasil Timbangan (Kamera / Galeri -> ikut terkirim bersama nota WA)
