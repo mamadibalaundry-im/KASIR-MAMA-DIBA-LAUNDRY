@@ -188,7 +188,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
                         color = NavyDeep,
                     )
                     Text(
-                        text = "Masuk menggunakan akun Google resmi untuk mengakses dan menyinkronkan data kasir secara real-time antarperangkat.",
+                        text = "Masuk menggunakan akun pemilik atau email keluarga/kasir yang sudah diizinkan untuk menyinkronkan data kasir secara real-time.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted,
                         textAlign = TextAlign.Center,
@@ -302,8 +302,17 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
 @Composable
 fun UnauthorizedAccountScreen(
     currentEmail: String,
+    deviceModel: String = "",
+    requestStatus: String? = "PENDING",
+    isSubmittingRequest: Boolean = false,
+    requestError: String? = null,
+    onResubmitRequest: () -> Unit = {},
+    onRetry: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val isRejected = requestStatus == "REJECTED"
+    val isPending = requestStatus == "PENDING" || requestStatus == null
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -314,33 +323,131 @@ fun UnauthorizedAccountScreen(
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = PureWhite,
-            border = BorderStroke(1.dp, PayUnpaid.copy(alpha = 0.35f)),
+            border = BorderStroke(
+                1.dp,
+                if (isRejected) PayUnpaid.copy(alpha = 0.35f) else SkyPrimary.copy(alpha = 0.35f)
+            ),
             modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth(),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Surface(shape = RoundedCornerShape(16.dp), color = PayUnpaidBg) {
-                    Icon(
-                        imageVector = Icons.Filled.Warning,
-                        contentDescription = "Akses ditolak",
-                        tint = PayUnpaid,
-                        modifier = Modifier.padding(14.dp).size(32.dp),
-                    )
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isRejected) PayUnpaidBg else SkyLight,
+                ) {
+                    if (isPending && !isRejected) {
+                        Box(
+                            modifier = Modifier.padding(14.dp).size(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = SkyPrimary,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = "Permintaan ditolak",
+                            tint = PayUnpaid,
+                            modifier = Modifier.padding(14.dp).size(32.dp),
+                        )
+                    }
                 }
                 Text(
-                    text = "Akses Tidak Diizinkan",
+                    text = when {
+                        isRejected -> "Permintaan Ditolak"
+                        requestStatus == "APPROVED" -> "Akses Diizinkan, Memuat..."
+                        else -> "Menunggu ACC Pemilik"
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     color = NavyDeep,
+                    textAlign = TextAlign.Center,
                 )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SkyMist,
+                    border = BorderStroke(1.dp, IceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = currentEmail,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = NavyDeep,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (deviceModel.isNotBlank()) {
+                            Text(
+                                text = deviceModel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = "Akun \"$currentEmail\" tidak memiliki izin mengakses kasir Mama Diba Laundry. Sistem hanya mengizinkan satu akun resmi:\n\n$AUTHORIZED_EMAIL",
+                    text = when {
+                        isRejected -> "Pemilik ($AUTHORIZED_EMAIL) belum mengizinkan akun ini masuk ke kasir. Jika ini HP keluarga/kasir, tekan \"Minta Izin Ulang\"."
+                        requestStatus == "APPROVED" -> "Izin sudah disetujui! Sedang membuka halaman kasir..."
+                        else -> "Notifikasi izin otomatis sudah dikirim ke HP pemilik ($AUTHORIZED_EMAIL).\n\nMinta pemilik membuka aplikasi Mama Diba Laundry lalu ketuk tombol \"ACC\". Layar ini akan otomatis masuk sendiri tanpa perlu mengetik apa pun."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SlateText,
                     textAlign = TextAlign.Center,
                 )
+                if (!requestError.isNullOrBlank()) {
+                    Surface(
+                        color = PayUnpaidBg,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = requestError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = PayUnpaid,
+                            modifier = Modifier.padding(10.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                if (isRejected || !isPending) {
+                    Button(
+                        onClick = onResubmitRequest,
+                        enabled = !isSubmittingRequest,
+                        colors = ButtonDefaults.buttonColors(containerColor = NavyDeep),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unauthorized_resubmit_button"),
+                    ) {
+                        Text(if (isSubmittingRequest) "Mengirim..." else "Minta Izin Ulang")
+                    }
+                } else {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = NavyDeep),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unauthorized_retry_button"),
+                    ) {
+                        Text("Cek Status ACC Sekarang")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("Email Kasir", currentEmail))
+                        android.widget.Toast.makeText(context, "Email disalin: $currentEmail", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unauthorized_copy_email_button"),
+                ) {
+                    Text("Salin Email Saya")
+                }
                 OutlinedButton(
                     onClick = onSignOut,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("unauthorized_sign_out_button"),

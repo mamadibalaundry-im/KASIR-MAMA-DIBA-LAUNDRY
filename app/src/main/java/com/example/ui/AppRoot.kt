@@ -99,7 +99,9 @@ import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TransactionScreen
 import com.example.ui.screens.UnauthorizedAccountScreen
+import com.example.util.DeviceInfoUtil
 import com.example.util.PinLockUtil
+import kotlinx.coroutines.launch
 import com.example.ui.theme.MamaDibaTheme
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.PayUnpaid
@@ -157,111 +159,197 @@ fun AppRoot() {
                 AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
             }
         }
-        !user.email.equals(AUTHORIZED_EMAIL, ignoreCase = true) -> {
-            MamaDibaTheme {
-                UnauthorizedAccountScreen(
-                    currentEmail = user.email ?: "(tidak diketahui)",
-                    onSignOut = {
-                        signOutUser(credentialManager, scope) {
-                            currentUser = null
-                        }
-                    },
-                )
-            }
-        }
         else -> {
             val uid = user.uid
+            val isOwnerEmail = user.email.equals(AUTHORIZED_EMAIL, ignoreCase = true)
             key(uid) {
-                val vm: MainViewModel = viewModel(
-                    key = uid,
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
-                            val dbId = app.getString(R.string.firestore_database_id)
-                            val db = FirebaseFirestore.getInstance(dbId)
-                            MainViewModel(MamaDibaRepository(db), app)
-                        }
-                    }
-                )
-                val identity by vm.businessIdentity.collectAsStateWithLifecycle()
-                var isUnlocked by remember(uid) { mutableStateOf(!PinLockUtil.isPinEnabled(context)) }
-                var stoppedAtMs by remember(uid) { mutableStateOf(0L) }
-                var screenTurnedOffSinceStop by remember(uid) { mutableStateOf(false) }
-                val lifecycleOwner = LocalLifecycleOwner.current
+                val repo = remember(uid) {
+                    val dbId = context.getString(R.string.firestore_database_id)
+                    MamaDibaRepository(FirebaseFirestore.getInstance(dbId))
+                }
+                var accessState by remember(uid) {
+                    mutableStateOf<Boolean?>(if (isOwnerEmail) true else null)
+                }
+                var retryTick by remember(uid) { mutableStateOf(0) }
 
-                // Detect phone screen turning off / locking so PIN locks only after long absence or screen lock
-                DisposableEffect(context, uid) {
-                    val screenReceiver = object : BroadcastReceiver() {
-                        override fun onReceive(ctx: Context?, intent: Intent?) {
-                            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
-                                screenTurnedOffSinceStop = true
-                            }
-                        }
-                    }
-                    try {
-                        context.registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
-                    } catch (_: Exception) {
-                        // Ignore registration issues on unusual ROMs
-                    }
-                    onDispose {
-                        try {
-                            context.unregisterReceiver(screenReceiver)
-                        } catch (_: Exception) {
-                        }
+                LaunchedEffect(uid, isOwnerEmail, retryTick) {
+                    if (isOwnerEmail) {
+                        accessState = true
+                    } else {
+                        accessState = null
+                        val result = repo.verifyCurrentUserAccess()
+                        accessState = result.getOrDefault(false)
                     }
                 }
 
-                DisposableEffect(lifecycleOwner) {
-                    val observer = LifecycleEventObserver { _, event ->
-                        when (event) {
-                            Lifecycle.Event.ON_STOP -> {
-                                stoppedAtMs = System.currentTimeMillis()
-                                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                                if (pm?.isInteractive == false || km?.isKeyguardLocked == true) {
-                                    screenTurnedOffSinceStop = true
+                when (accessState) {
+                    null -> {
+                        MamaDibaTheme {
+                            Box(
+                                modifier = Modifier.fillMaxSize().background(SkyMist),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                androidx.compose.foundation.layout.Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                                ) {
+                                    androidx.compose.material3.CircularProgressIndicator(color = SkyPrimary)
+                                    Text(
+                                        text = "Memeriksa izin akses kasir...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = NavyDeep,
+                                    )
                                 }
                             }
-                            Lifecycle.Event.ON_START -> {
-                                val awayMs = if (stoppedAtMs > 0L) System.currentTimeMillis() - stoppedAtMs else 0L
-                                val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-                                val shouldLock = screenTurnedOffSinceStop ||
-                                    km?.isKeyguardLocked == true ||
-                                    awayMs > 5L * 60_000L
-                                if (PinLockUtil.isPinEnabled(context) && shouldLock) {
-                                    isUnlocked = false
-                                }
-                                screenTurnedOffSinceStop = false
-                                vm.onAppResumed()
-                            }
-                            else -> Unit
                         }
                     }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                }
+                    false -> {
+                        val deviceModel = remember { DeviceInfoUtil.getDeviceModel() }
+                        val androidVersion = remember { DeviceInfoUtil.getAndroidVersion() }
+                        var requestStatus by remember(uid) { mutableStateOf<String?>(null) }
+                        var previousStatus by remember(uid) { mutableStateOf<String?>(null) }
+                        var isSubmittingRequest by remember(uid) { mutableStateOf(false) }
+                        var requestError by remember(uid) { mutableStateOf<String?>(null) }
 
-                if (PinLockUtil.isPinEnabled(context) && !isUnlocked) {
-                    MamaDibaTheme {
-                        PinLockScreen(
-                            businessName = identity.name,
-                            onUnlockSuccess = { isUnlocked = true },
-                            onForgotPinSignOut = {
-                                signOutUser(credentialManager, scope) {
-                                    currentUser = null
+                        LaunchedEffect(uid) {
+                            isSubmittingRequest = true
+                            requestError = null
+                            repo.submitOrRefreshAccessRequest(deviceModel, androidVersion, forceResubmit = false)
+                                .onSuccess { status -> requestStatus = status }
+                                .onFailure { requestError = "Gagal mengirim permintaan izin: pastikan koneksi internet aktif & email Google sudah terverifikasi." }
+                            isSubmittingRequest = false
+                        }
+
+                        LaunchedEffect(uid) {
+                            repo.observeMyAccessRequestStatus(uid).collect { status ->
+                                val prev = previousStatus
+                                previousStatus = status
+                                if (status != null) {
+                                    requestStatus = status
                                 }
-                            },
+                                if (prev != null && prev != "APPROVED" && status == "APPROVED") {
+                                    retryTick++
+                                }
+                            }
+                        }
+
+                        MamaDibaTheme {
+                            UnauthorizedAccountScreen(
+                                currentEmail = user.email ?: "(tidak diketahui)",
+                                deviceModel = "$deviceModel • $androidVersion",
+                                requestStatus = requestStatus,
+                                isSubmittingRequest = isSubmittingRequest,
+                                requestError = requestError,
+                                onResubmitRequest = {
+                                    scope.launch {
+                                        isSubmittingRequest = true
+                                        requestError = null
+                                        repo.submitOrRefreshAccessRequest(deviceModel, androidVersion, forceResubmit = true)
+                                            .onSuccess { status -> requestStatus = status }
+                                            .onFailure { requestError = "Gagal mengirim ulang permintaan. Periksa koneksi internet." }
+                                        isSubmittingRequest = false
+                                    }
+                                },
+                                onRetry = { retryTick++ },
+                                onSignOut = {
+                                    signOutUser(credentialManager, scope) {
+                                        currentUser = null
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    true -> {
+                        val vm: MainViewModel = viewModel(
+                            key = uid,
+                            factory = viewModelFactory {
+                                initializer {
+                                    val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
+                                    MainViewModel(repo, app)
+                                }
+                            }
                         )
-                    }
-                } else {
-                    AuthenticatedShell(
-                        viewModel = vm,
-                        onSignOut = {
-                            signOutUser(credentialManager, scope) {
-                                currentUser = null
+                        val identity by vm.businessIdentity.collectAsStateWithLifecycle()
+                        var isUnlocked by remember(uid) { mutableStateOf(!PinLockUtil.isPinEnabled(context)) }
+                        var stoppedAtMs by remember(uid) { mutableStateOf(0L) }
+                        var screenTurnedOffSinceStop by remember(uid) { mutableStateOf(false) }
+                        val lifecycleOwner = LocalLifecycleOwner.current
+
+                        // Detect phone screen turning off / locking so PIN locks only after long absence or screen lock
+                        DisposableEffect(context, uid) {
+                            val screenReceiver = object : BroadcastReceiver() {
+                                override fun onReceive(ctx: Context?, intent: Intent?) {
+                                    if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                                        screenTurnedOffSinceStop = true
+                                    }
+                                }
                             }
-                        },
-                    )
+                            try {
+                                context.registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+                            } catch (_: Exception) {
+                                // Ignore registration issues on unusual ROMs
+                            }
+                            onDispose {
+                                try {
+                                    context.unregisterReceiver(screenReceiver)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+
+                        DisposableEffect(lifecycleOwner) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                when (event) {
+                                    Lifecycle.Event.ON_STOP -> {
+                                        stoppedAtMs = System.currentTimeMillis()
+                                        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                                        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                                        if (pm?.isInteractive == false || km?.isKeyguardLocked == true) {
+                                            screenTurnedOffSinceStop = true
+                                        }
+                                    }
+                                    Lifecycle.Event.ON_START -> {
+                                        val awayMs = if (stoppedAtMs > 0L) System.currentTimeMillis() - stoppedAtMs else 0L
+                                        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                                        val shouldLock = screenTurnedOffSinceStop ||
+                                            km?.isKeyguardLocked == true ||
+                                            awayMs > 5L * 60_000L
+                                        if (PinLockUtil.isPinEnabled(context) && shouldLock) {
+                                            isUnlocked = false
+                                        }
+                                        screenTurnedOffSinceStop = false
+                                        vm.onAppResumed()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
+
+                        if (PinLockUtil.isPinEnabled(context) && !isUnlocked) {
+                            MamaDibaTheme {
+                                PinLockScreen(
+                                    businessName = identity.name,
+                                    onUnlockSuccess = { isUnlocked = true },
+                                    onForgotPinSignOut = {
+                                        signOutUser(credentialManager, scope) {
+                                            currentUser = null
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            AuthenticatedShell(
+                                viewModel = vm,
+                                onSignOut = {
+                                    signOutUser(credentialManager, scope) {
+                                        currentUser = null
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -288,6 +376,11 @@ private fun AuthenticatedShell(
     val soundEffectsEnabled by viewModel.soundEffectsEnabled.collectAsStateWithLifecycle()
     val easterEggEnabled by viewModel.easterEggEnabled.collectAsStateWithLifecycle()
     val receiptMasterConfig by viewModel.receiptMasterConfig.collectAsStateWithLifecycle()
+    val pinEnabled by viewModel.pinEnabled.collectAsStateWithLifecycle()
+    val activeDevices by viewModel.activeDevices.collectAsStateWithLifecycle()
+    val allowedEmails by viewModel.allowedEmails.collectAsStateWithLifecycle()
+    val pendingAccessRequests by viewModel.pendingAccessRequests.collectAsStateWithLifecycle()
+    val activeApprovalPrompt by viewModel.activeApprovalPrompt.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val lastSyncTime by viewModel.lastSyncTime.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
@@ -409,6 +502,84 @@ private fun AuthenticatedShell(
             )
         }
 
+        if (viewModel.isOwner && activeApprovalPrompt != null) {
+            val req = activeApprovalPrompt!!
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { viewModel.dismissApprovalPrompt() },
+                title = {
+                    Text(
+                        text = "Permintaan Login Baru",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = NavyDeep,
+                    )
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Ada perangkat baru meminta izin masuk ke kasir Mama Diba Laundry:",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = SkyMist,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            androidx.compose.foundation.layout.Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = req.email,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = NavyDeep,
+                                )
+                                Text(
+                                    text = "${req.deviceModel} • ${req.androidVersion}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = com.example.ui.theme.SlateMuted,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Ketuk ACC jika ini memang HP keluarga / kasir Anda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = com.example.ui.theme.SlateMuted,
+                        )
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = { viewModel.approveAccessRequest(req) },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = com.example.ui.theme.PayTunai,
+                            contentColor = PureWhite,
+                        ),
+                        modifier = Modifier.testTag("approval_popup_acc_button"),
+                    ) {
+                        Text("ACC / Izinkan")
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = { viewModel.dismissApprovalPrompt() },
+                            modifier = Modifier.testTag("approval_popup_later_button"),
+                        ) {
+                            Text("Nanti")
+                        }
+                        TextButton(
+                            onClick = { viewModel.rejectAccessRequest(req) },
+                            modifier = Modifier.testTag("approval_popup_reject_button"),
+                        ) {
+                            Text("Tolak", color = PayUnpaid)
+                        }
+                    }
+                },
+            )
+        }
+
         BoxWithConstraints(modifier = Modifier.fillMaxSize().background(SkyMist)) {
             val isDesktopLayout = maxWidth >= 600.dp
 
@@ -462,6 +633,8 @@ private fun AuthenticatedShell(
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = SkyPrimary,
                                         selectedTextColor = NavyDeep,
+                                        unselectedIconColor = com.example.ui.theme.SlateText,
+                                        unselectedTextColor = com.example.ui.theme.SlateText,
                                         indicatorColor = SkyLight,
                                     ),
                                     modifier = Modifier.testTag("nav_${dest.name.lowercase()}"),
@@ -641,6 +814,20 @@ private fun AuthenticatedShell(
                                 onToggleSoundEffects = { viewModel.setSoundEffectsEnabled(it) },
                                 easterEggEnabled = easterEggEnabled,
                                 onToggleEasterEgg = { viewModel.setEasterEggEnabled(it) },
+                                pinEnabled = pinEnabled,
+                                onSavePin = { viewModel.saveAndSyncPin(it) },
+                                onDisablePin = { viewModel.disableAndSyncPin() },
+                                activeDevices = activeDevices,
+                                currentDeviceId = viewModel.currentDeviceId,
+                                onRenameDevice = { id, label -> viewModel.renameActiveDevice(id, label) },
+                                onRemoveDevice = { dev -> viewModel.removeActiveDevice(dev) },
+                                isOwner = viewModel.isOwner,
+                                allowedEmails = allowedEmails,
+                                pendingAccessRequests = pendingAccessRequests,
+                                onApproveAccessRequest = { viewModel.approveAccessRequest(it) },
+                                onRejectAccessRequest = { viewModel.rejectAccessRequest(it) },
+                                onAddAllowedEmail = { viewModel.addAllowedEmail(it) },
+                                onRemoveAllowedEmail = { viewModel.removeAllowedEmail(it) },
                                 onSignOut = onSignOut,
                                 onBack = { currentDest = MainDestination.LAINNYA },
                             )

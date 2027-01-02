@@ -306,3 +306,138 @@ test("Settings documents enforce strict per-document schema", async () => {
     updatedAt: new Date(Date.now() - 500),
   }));
 });
+
+test("pinConfig and active devices enforce auth, strict schema, and immutable createdAt", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const intruder = intruderDb();
+  const db = ownerDb();
+  const now = new Date(Date.now() - 2000);
+
+  await assertFails(unauth.collection("devices").get());
+  await assertFails(intruder.collection("devices").get());
+  await assertFails(unauth.collection("settings").doc("pinConfig").get());
+  await assertFails(intruder.collection("settings").doc("pinConfig").set({
+    settingKey: "pinConfig",
+    enabled: true,
+    salt: "c2FsdA==",
+    hash: "aGFzaA==",
+    updatedAt: now,
+  }));
+
+  await assertSucceeds(db.collection("settings").doc("pinConfig").set({
+    settingKey: "pinConfig",
+    enabled: true,
+    salt: "c2FsdA==",
+    hash: "aGFzaA==",
+    updatedAt: now,
+  }));
+  await assertFails(db.collection("settings").doc("pinConfig").set({
+    settingKey: "pinConfig",
+    enabled: true,
+    salt: "c2FsdA==",
+    hash: "aGFzaA==",
+    plaintextPin: "1234",
+    updatedAt: now,
+  }));
+
+  await assertSucceeds(db.collection("devices").doc("dev_001").set({
+    deviceId: "dev_001",
+    label: "HP Mama (Redmi 9C)",
+    model: "Xiaomi Redmi 9C",
+    androidVersion: "Android 10",
+    appVersion: "1.0",
+    createdAt: now,
+    lastActiveAt: now,
+  }));
+  await assertSucceeds(db.collection("devices").doc("dev_001").update({
+    label: "HP Kasir Utama",
+    lastActiveAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(db.collection("devices").doc("dev_001").update({
+    createdAt: new Date(Date.now() - 500),
+    lastActiveAt: new Date(Date.now() - 500),
+  }));
+  await assertSucceeds(db.collection("devices").doc("dev_001").delete());
+});
+
+test("accessControl allows approved family/school emails while keeping admin edits owner-only", async () => {
+  const owner = ownerDb();
+  const child = testEnv.authenticatedContext("child_uid", {
+    email: "Anak@Sekolah.sch.id",
+    email_verified: true,
+  }).firestore();
+  const childUnverified = testEnv.authenticatedContext("child_spoof", {
+    email: "anak@sekolah.sch.id",
+    email_verified: false,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Before allowlist, child is denied
+  await assertFails(child.collection("customers").get());
+
+  // Owner adds child email (stored lowercase)
+  await assertSucceeds(owner.collection("settings").doc("accessControl").set({
+    settingKey: "accessControl",
+    allowedEmails: ["anak@sekolah.sch.id"],
+    updatedAt: now,
+  }));
+
+  // Verified child email can now read/write cashier data and read accessControl
+  await assertSucceeds(child.collection("settings").doc("accessControl").get());
+  await assertSucceeds(child.collection("customers").get());
+  await assertSucceeds(child.collection("devices").doc("dev_child").set({
+    deviceId: "dev_child",
+    label: "HP Anak",
+    model: "Samsung A15",
+    androidVersion: "Android 14",
+    appVersion: "1.0",
+    createdAt: now,
+    lastActiveAt: now,
+  }));
+
+  // Child CANNOT edit allowedEmails list (owner-only!)
+  await assertFails(child.collection("settings").doc("accessControl").update({
+    allowedEmails: ["anak@sekolah.sch.id", "stranger@gmail.com"],
+    updatedAt: new Date(Date.now() - 500),
+  }));
+
+  // Unverified spoof of child email is DENIED
+  await assertFails(childUnverified.collection("customers").get());
+});
+
+test("accessRequests lets new verified user request access, hides list from non-owners, and lets owner approve/reject", async () => {
+  const owner = ownerDb();
+  const child = testEnv.authenticatedContext("child_uid_2", {
+    email: "anak2@sekolah.sch.id",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Child submits PENDING request for own uid
+  await assertSucceeds(child.collection("accessRequests").doc("child_uid_2").set({
+    uid: "child_uid_2",
+    email: "anak2@sekolah.sch.id",
+    deviceModel: "Xiaomi Redmi Note",
+    androidVersion: "Android 12",
+    status: "PENDING",
+    requestedAt: now,
+    updatedAt: now,
+  }));
+
+  // Child CANNOT self-approve or list other requests
+  await assertFails(child.collection("accessRequests").doc("child_uid_2").update({
+    status: "APPROVED",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+  await assertFails(child.collection("accessRequests").get());
+
+  // Child CAN watch own request status
+  await assertSucceeds(child.collection("accessRequests").doc("child_uid_2").get());
+
+  // Owner CAN list and approve request
+  await assertSucceeds(owner.collection("accessRequests").get());
+  await assertSucceeds(owner.collection("accessRequests").doc("child_uid_2").update({
+    status: "APPROVED",
+    updatedAt: new Date(Date.now() - 500),
+  }));
+});

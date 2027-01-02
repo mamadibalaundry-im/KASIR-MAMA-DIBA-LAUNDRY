@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -56,6 +57,7 @@ import androidx.compose.material.icons.filled.NoteAdd
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
@@ -93,6 +95,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.data.AccessRequest
+import com.example.data.ActiveDevice
 import com.example.data.AppSettings
 import com.example.data.BusinessIdentity
 import com.example.data.BusinessRules
@@ -130,6 +134,7 @@ import com.google.android.gms.auth.api.identity.Identity
 private enum class SettingsSection {
     DISPLAY_SOUND,
     PIN_SECURITY,
+    ACTIVE_DEVICES,
     MASTER_RECEIPT,
     SERVICES,
     NOTIFICATIONS,
@@ -182,6 +187,20 @@ fun SettingsScreen(
     onToggleSoundEffects: (Boolean) -> Unit = {},
     easterEggEnabled: Boolean = true,
     onToggleEasterEgg: (Boolean) -> Unit = {},
+    pinEnabled: Boolean = false,
+    onSavePin: (String) -> Unit = {},
+    onDisablePin: () -> Unit = {},
+    activeDevices: List<ActiveDevice> = emptyList(),
+    currentDeviceId: String = "",
+    onRenameDevice: (deviceId: String, newLabel: String) -> Unit = { _, _ -> },
+    onRemoveDevice: (ActiveDevice) -> Unit = {},
+    isOwner: Boolean = true,
+    allowedEmails: List<String> = emptyList(),
+    pendingAccessRequests: List<AccessRequest> = emptyList(),
+    onApproveAccessRequest: (AccessRequest) -> Unit = {},
+    onRejectAccessRequest: (AccessRequest) -> Unit = {},
+    onAddAllowedEmail: (String) -> Unit = {},
+    onRemoveAllowedEmail: (String) -> Unit = {},
     onSignOut: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -221,10 +240,14 @@ fun SettingsScreen(
     var editingService by remember { mutableStateOf<LaundryService?>(null) }
     var showServiceDialog by remember { mutableStateOf(false) }
 
-    // PIN Lock state
-    var pinEnabled by remember { mutableStateOf(PinLockUtil.isPinEnabled(context)) }
+    // PIN Lock state (synced from ViewModel + Firestore)
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var isChangingPin by remember { mutableStateOf(false) }
+
+    // Active Devices dialogs & email allowlist input
+    var renamingDevice by remember { mutableStateOf<ActiveDevice?>(null) }
+    var deletingDevice by remember { mutableStateOf<ActiveDevice?>(null) }
+    var newAllowedEmailInput by remember { mutableStateOf("") }
 
     var pendingSheetsAction by remember { mutableStateOf<String?>(null) }
     var showArchiveConfirmDialog by remember { mutableStateOf(false) }
@@ -356,13 +379,55 @@ fun SettingsScreen(
         PinSetupDialog(
             isChanging = isChangingPin,
             onPinSaved = { newPin ->
-                PinLockUtil.savePin(context, newPin)
-                pinEnabled = true
+                onSavePin(newPin)
                 showPinSetupDialog = false
-                SoundEffectUtil.playSettingsSaved(context)
-                Toast.makeText(context, "PIN kasir berhasil disimpan!", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showPinSetupDialog = false },
+        )
+    }
+
+    renamingDevice?.let { dev ->
+        RenameDeviceDialog(
+            device = dev,
+            onSave = { newLabel ->
+                onRenameDevice(dev.deviceId, newLabel)
+                renamingDevice = null
+            },
+            onDismiss = { renamingDevice = null },
+        )
+    }
+
+    deletingDevice?.let { dev ->
+        AlertDialog(
+            onDismissRequest = { deletingDevice = null },
+            title = { Text("Hapus Perangkat dari Daftar?") },
+            text = {
+                Text(
+                    "\"${dev.label}\" (${dev.model}) akan dihapus dari daftar Perangkat Aktif.\n\n" +
+                        "Jika HP tersebut masih dipakai, HP tersebut akan otomatis terdaftar kembali saat aplikasi dibuka.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveDevice(dev)
+                        deletingDevice = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = PayUnpaid),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_delete_device_button"),
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deletingDevice = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Batal")
+                }
+            },
         )
     }
 
@@ -521,30 +586,27 @@ fun SettingsScreen(
         item {
             SettingsAccordionCard(
                 title = "Keamanan (PIN Kasir)",
-                subtitle = if (pinEnabled) "Aktif • Kunci saat tutup >5 menit / layar mati" else "Nonaktif",
+                subtitle = if (pinEnabled) "Aktif • Tersinkron ke semua HP" else "Nonaktif",
                 icon = Icons.Filled.Lock,
                 expanded = expandedSection == SettingsSection.PIN_SECURITY,
                 onToggle = { toggleSection(SettingsSection.PIN_SECURITY) },
                 testTag = "settings_section_pin",
             ) {
                 Text(
-                    text = "Aplikasi tidak langsung mengunci tiap keluar sebentar. PIN hanya diminta bila aplikasi ditutup lebih dari 5 menit atau layar HP dimatikan/dikunci.",
+                    text = "PIN hanya diminta bila aplikasi ditutup lebih dari 5 menit atau layar HP dimatikan/dikunci. Saat PIN diatur atau diubah di HP utama, semua HP lain otomatis ikut memakai PIN yang sama.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SlateMuted,
                 )
                 SwitchSettingRow(
                     label = "Aktifkan Kunci PIN (4 Angka)",
-                    subtitle = if (pinEnabled) "PIN aktif" else "Nonaktif — langsung masuk tanpa PIN",
+                    subtitle = if (pinEnabled) "PIN aktif di semua HP" else "Nonaktif — langsung masuk tanpa PIN",
                     checked = pinEnabled,
                     onCheckedChange = { wantEnable ->
                         if (wantEnable) {
                             isChangingPin = false
                             showPinSetupDialog = true
                         } else {
-                            PinLockUtil.disablePin(context)
-                            pinEnabled = false
-                            SoundEffectUtil.playSettingsSaved(context)
-                            Toast.makeText(context, "Kunci PIN dinonaktifkan.", Toast.LENGTH_SHORT).show()
+                            onDisablePin()
                         }
                     },
                 )
@@ -559,6 +621,291 @@ fun SettingsScreen(
                         Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Ganti PIN 4 Angka")
+                    }
+                }
+            }
+        }
+
+        // 2b. Perangkat Aktif & Akses Email (Tersinkronisasi real-time lewat Firebase)
+        item {
+            val deviceCountText = buildString {
+                if (isOwner && pendingAccessRequests.isNotEmpty()) {
+                    append("${pendingAccessRequests.size} menunggu ACC! • ")
+                }
+                if (activeDevices.isEmpty()) append("Memuat perangkat") else append("${activeDevices.size} HP aktif")
+                if (allowedEmails.isNotEmpty()) append(" • +${allowedEmails.size} email izin")
+            }
+            SettingsAccordionCard(
+                title = "Perangkat Aktif & Akses Email",
+                subtitle = deviceCountText,
+                icon = Icons.Filled.PhoneAndroid,
+                expanded = expandedSection == SettingsSection.ACTIVE_DEVICES,
+                onToggle = { toggleSection(SettingsSection.ACTIVE_DEVICES) },
+                testTag = "settings_section_active_devices",
+            ) {
+                if (isOwner && pendingAccessRequests.isNotEmpty()) {
+                    Text(
+                        text = "Menunggu Persetujuan Anda (${pendingAccessRequests.size})",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = ReminderToday,
+                    )
+                    pendingAccessRequests.forEach { req ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ReminderTodayBg,
+                            border = BorderStroke(1.dp, ReminderToday.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pending_access_request_${req.uid}"),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = req.email,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = NavyDeep,
+                                    )
+                                    Text(
+                                        text = "${req.deviceModel} • ${req.androidVersion}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = { onApproveAccessRequest(req) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = PayTunai,
+                                            contentColor = PureWhite,
+                                        ),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("approve_request_${req.uid}"),
+                                    ) {
+                                        Text("ACC / Izinkan")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRejectAccessRequest(req) },
+                                        border = BorderStroke(1.dp, PayUnpaid),
+                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("reject_request_${req.uid}"),
+                                    ) {
+                                        Text("Tolak", color = PayUnpaid)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = IceBorder)
+                }
+                Text(
+                    text = "Semua HP yang memakai akun ${identity.email} otomatis tercatat di sini secara real-time. Tekan ikon pensil untuk memberi nama (misal: HP Mama, HP Anak, HP Kasir Baru).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateMuted,
+                )
+                if (activeDevices.isEmpty()) {
+                    Text(
+                        text = "Belum ada perangkat lain tercatat.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SlateMuted,
+                    )
+                } else {
+                    activeDevices.forEach { device ->
+                        val isThisPhone = device.deviceId == currentDeviceId
+                        val lastSeen = device.lastActiveAt?.toDate()?.let { date ->
+                            java.text.SimpleDateFormat("dd MMM yyyy, HH:mm", java.util.Locale("id", "ID")).apply {
+                                timeZone = java.util.TimeZone.getTimeZone("Asia/Jakarta")
+                            }.format(date) + " WIB"
+                        } ?: "Baru saja"
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isThisPhone) SkyMist else PureWhite,
+                            border = BorderStroke(1.dp, if (isThisPhone) SkyPrimary.copy(alpha = 0.45f) else IceBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("active_device_row_${device.deviceId}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isThisPhone) PayTunaiBg else SkyLight,
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PhoneAndroid,
+                                            contentDescription = null,
+                                            tint = if (isThisPhone) PayTunai else SkyPrimary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = device.label.ifBlank { device.model },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = NavyDeep,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isThisPhone) {
+                                            AutoStatusPill(text = "HP Ini", active = true)
+                                        }
+                                    }
+                                    Text(
+                                        text = "${device.model} • ${device.androidVersion} • v${device.appVersion}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "Aktif terakhir: $lastSeen",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SlateMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { renamingDevice = device },
+                                    modifier = Modifier.testTag("rename_device_${device.deviceId}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Ubah nama perangkat",
+                                        tint = SkyPrimary,
+                                    )
+                                }
+                                if (!isThisPhone) {
+                                    IconButton(
+                                        onClick = { deletingDevice = device },
+                                        modifier = Modifier.testTag("delete_device_${device.deviceId}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "Hapus perangkat",
+                                            tint = PayUnpaid,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = IceBorder)
+                Text(
+                    text = "Email Keluarga / Kasir yang Diizinkan",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = NavyDeep,
+                )
+                Text(
+                    text = "Cocok untuk HP anak (Family Link / email sekolah) atau HP kasir lain — cukup login pakai email Google/sekolah mereka sendiri tanpa perlu menambahkan email utama ke HP mereka.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateMuted,
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SkyMist,
+                    border = BorderStroke(1.dp, IceBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = com.example.data.AUTHORIZED_EMAIL,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = NavyDeep,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        AutoStatusPill(text = "Pemilik", active = true)
+                    }
+                }
+                allowedEmails.forEach { allowed ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, IceBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = allowed,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NavyDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isOwner) {
+                                IconButton(
+                                    onClick = { onRemoveAllowedEmail(allowed) },
+                                    modifier = Modifier.testTag("remove_allowed_email_$allowed"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Cabut akses $allowed",
+                                        tint = PayUnpaid,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (isOwner) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = newAllowedEmailInput,
+                            onValueChange = { newAllowedEmailInput = it },
+                            label = { Text("Opsional: tambah manual") },
+                            placeholder = { Text("contoh@gmail.com") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.weight(1f).testTag("add_allowed_email_input"),
+                        )
+                        Button(
+                            onClick = {
+                                val candidate = newAllowedEmailInput.trim()
+                                if (candidate.isNotEmpty()) {
+                                    onAddAllowedEmail(candidate)
+                                    newAllowedEmailInput = ""
+                                }
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("add_allowed_email_button"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Izin")
+                        }
                     }
                 }
             }
@@ -1492,5 +1839,66 @@ private fun ServiceEditorDialog(
             }) { Text("Simpan") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Batal") } },
+    )
+}
+
+@Composable
+private fun RenameDeviceDialog(
+    device: ActiveDevice,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var label by remember(device) { mutableStateOf(device.label) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Beri Nama Perangkat") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${device.model} (${device.androidVersion})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SlateMuted,
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = {
+                        if (it.length <= 60) label = it
+                        error = null
+                    },
+                    label = { Text("Nama Pemilik / HP") },
+                    placeholder = { Text("Contoh: HP Mama, HP Anak, Kasir") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("rename_device_input"),
+                )
+                if (error != null) {
+                    Text(error!!, color = PayUnpaid, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val clean = label.trim()
+                    if (clean.isEmpty()) {
+                        error = "Nama perangkat wajib diisi."
+                    } else {
+                        onSave(clean)
+                    }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("rename_device_save_button"),
+            ) {
+                Text("Simpan")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Batal")
+            }
+        },
     )
 }

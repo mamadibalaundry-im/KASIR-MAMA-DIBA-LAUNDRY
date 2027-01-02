@@ -12,11 +12,21 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Single authorized shared cashier account with verified email check
-    function isAuthorizedCashier() {
+    // Owner account (hardcoded root admin — can manage allowedEmails)
+    function isOwner() {
       return isSignedIn() &&
-             request.auth.token.email == 'mamadibalaundry@gmail.com' &&
+             request.auth.token.email.lower() == 'mamadibalaundry@gmail.com' &&
              request.auth.token.email_verified == true;
+    }
+
+    // Owner OR verified family/staff email approved by owner in settings/accessControl
+    function isAuthorizedCashier() {
+      return isOwner() || (
+        isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        exists(/databases/$(database)/documents/settings/accessControl) &&
+        request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/accessControl).data.allowedEmails
+      );
     }
 
     function isValidId(id) {
@@ -177,6 +187,41 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidPinConfig(data) {
+      return data.settingKey == 'pinConfig' &&
+             data.enabled is bool &&
+             data.salt is string && data.salt.size() <= 128 &&
+             data.hash is string && data.hash.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidActiveDevice(data, docId) {
+      return data.deviceId is string && data.deviceId == docId &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             data.model is string && data.model.size() >= 1 && data.model.size() <= 80 &&
+             data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 30 &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 30 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.lastActiveAt);
+    }
+
+    function isValidAccessControl(data) {
+      return data.settingKey == 'accessControl' &&
+             data.allowedEmails is list &&
+             data.allowedEmails.size() <= 20 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAccessRequest(data, uid) {
+      return data.uid is string && data.uid == uid &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 80 &&
+             data.androidVersion is string && data.androidVersion.size() >= 1 && data.androidVersion.size() <= 30 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             isValidTimestamp(data.requestedAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     function isValidSetting(data, settingId) {
       return (settingId == 'businessIdentity' &&
               data.keys().hasAll(['settingKey', 'name', 'slogan', 'email', 'whatsapp', 'address', 'serviceArea', 'operatingHours', 'updatedAt']) &&
@@ -194,6 +239,14 @@ service cloud.firestore {
               data.keys().hasAll(['settingKey', 'fontSize', 'updatedAt']) &&
               data.keys().hasOnly(['settingKey', 'fontSize', 'updatedAt']) &&
               isValidFontSettings(data)) ||
+             (settingId == 'pinConfig' &&
+              data.keys().hasAll(['settingKey', 'enabled', 'salt', 'hash', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'enabled', 'salt', 'hash', 'updatedAt']) &&
+              isValidPinConfig(data)) ||
+             (settingId == 'accessControl' &&
+              data.keys().hasAll(['settingKey', 'allowedEmails', 'updatedAt']) &&
+              data.keys().hasOnly(['settingKey', 'allowedEmails', 'updatedAt']) &&
+              isValidAccessControl(data)) ||
              (settingId == 'appSettings' &&
               data.keys().hasAll(['settingKey', 'defaultDeliveryDays', 'showChartByDefault', 'lastBackupAt', 'updatedAt']) &&
               data.keys().hasOnly([
@@ -314,10 +367,10 @@ service cloud.firestore {
     match /settings/{settingId} {
       allow list: if isAuthorizedCashier();
       allow get: if isAuthorizedCashier() && isValidId(settingId);
-      allow create: if isAuthorizedCashier() &&
+      allow create: if (settingId == 'accessControl' ? isOwner() : isAuthorizedCashier()) &&
                        isValidId(settingId) &&
                        isValidSetting(incoming(), settingId);
-      allow update: if isAuthorizedCashier() &&
+      allow update: if (settingId == 'accessControl' ? isOwner() : isAuthorizedCashier()) &&
                        isValidId(settingId) &&
                        isValidSetting(incoming(), settingId) &&
                        incoming().settingKey == existing().settingKey;
@@ -338,6 +391,48 @@ service cloud.firestore {
                        incoming().lastSequence == existing().lastSequence + 1 &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['lastSequence', 'updatedAt']);
       allow delete: if false;
+    }
+
+    match /devices/{deviceId} {
+      allow list: if isAuthorizedCashier();
+      allow get: if isAuthorizedCashier() && isValidId(deviceId);
+      allow create: if isAuthorizedCashier() &&
+                       isValidId(deviceId) &&
+                       incoming().keys().hasAll(['deviceId', 'label', 'model', 'androidVersion', 'appVersion', 'createdAt', 'lastActiveAt']) &&
+                       incoming().keys().hasOnly(['deviceId', 'label', 'model', 'androidVersion', 'appVersion', 'createdAt', 'lastActiveAt']) &&
+                       isValidActiveDevice(incoming(), deviceId);
+      allow update: if isAuthorizedCashier() &&
+                       isValidId(deviceId) &&
+                       isValidActiveDevice(incoming(), deviceId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['label', 'model', 'androidVersion', 'appVersion', 'lastActiveAt']);
+      allow delete: if isAuthorizedCashier() && isValidId(deviceId);
+    }
+
+    match /accessRequests/{uid} {
+      allow list: if isOwner();
+      allow get: if isOwner() || (isSignedIn() && request.auth.uid == uid);
+      allow create: if isSignedIn() &&
+                       request.auth.token.email_verified == true &&
+                       request.auth.uid == uid &&
+                       incoming().keys().hasAll(['uid', 'email', 'deviceModel', 'androidVersion', 'status', 'requestedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'email', 'deviceModel', 'androidVersion', 'status', 'requestedAt', 'updatedAt']) &&
+                       incoming().email == request.auth.token.email.lower() &&
+                       incoming().status == 'PENDING' &&
+                       isValidAccessRequest(incoming(), uid);
+      allow update: if isValidAccessRequest(incoming(), uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().email == existing().email &&
+                       (
+                         (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                         (isSignedIn() &&
+                          request.auth.token.email_verified == true &&
+                          request.auth.uid == uid &&
+                          incoming().status == 'PENDING' &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['deviceModel', 'androidVersion', 'status', 'requestedAt', 'updatedAt']))
+                       );
+      allow delete: if isOwner();
     }
   }
 }

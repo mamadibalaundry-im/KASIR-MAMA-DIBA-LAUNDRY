@@ -33,13 +33,45 @@ class MamaDibaRepository(
         )
     )
 
+    @Volatile private var approvedCashierEmails: Set<String> = emptySet()
+
+    fun isCurrentUserOwner(): Boolean =
+        auth.currentUser?.email.equals(AUTHORIZED_EMAIL, ignoreCase = true)
+
+    fun cacheApprovedEmails(emails: Collection<String>) {
+        approvedCashierEmails = emails.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+
     private fun requireAuthorizedUser(): String {
         val user = auth.currentUser
             ?: throw IllegalStateException("Silakan masuk dengan akun Google terlebih dahulu.")
-        if (!user.email.equals(AUTHORIZED_EMAIL, ignoreCase = true)) {
-            throw SecurityException("Akses hanya diizinkan untuk $AUTHORIZED_EMAIL.")
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email != AUTHORIZED_EMAIL.lowercase() && email !in approvedCashierEmails) {
+            throw SecurityException("Akses belum diizinkan untuk $email. Minta pemilik menambahkan email ini di Pengaturan.")
         }
         return user.uid
+    }
+
+    suspend fun verifyCurrentUserAccess(): Result<Boolean> = try {
+        val user = auth.currentUser ?: return Result.success(false)
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        if (email == AUTHORIZED_EMAIL.lowercase()) {
+            Result.success(true)
+        } else {
+            val doc = db.collection("settings").document("accessControl").get().await()
+            val list = doc.toObject(AccessControlConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?.allowedEmails
+                .orEmpty()
+                .map { it.trim().lowercase() }
+            cacheApprovedEmails(list)
+            Result.success(email in list)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: FirebaseFirestoreException) {
+        Result.success(false)
+    } catch (e: Exception) {
+        Result.failure(e)
     }
 
     private fun <T> safeCollectionFlow(
@@ -167,6 +199,32 @@ class MamaDibaRepository(
     fun observeAppSettings(): Flow<AppSettings> = observeSetting("appSettings") { doc ->
         doc?.toObject(AppSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             ?: AppSettings()
+    }
+
+    fun observePinConfig(): Flow<PinConfig?> = observeSetting("pinConfig") { doc ->
+        doc?.toObject(PinConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
+    fun observeAccessControl(): Flow<List<String>> = observeSetting("accessControl") { doc ->
+        val list = doc?.toObject(AccessControlConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            ?.allowedEmails
+            .orEmpty()
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        cacheApprovedEmails(list)
+        list
+    }
+
+    fun observeActiveDevices(): Flow<List<ActiveDevice>> = flow {
+        val uid = requireAuthorizedUser()
+        emitAll(
+            safeCollectionFlow("devices", uid) { docs ->
+                docs.mapNotNull {
+                    it.toObject(ActiveDevice::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.lastActiveAt?.toDate()?.time ?: 0L }
+            }
+        )
     }
 
     private fun <T> observeSetting(settingId: String, mapper: (DocumentSnapshot?) -> T): Flow<T> = flow {
@@ -1318,6 +1376,222 @@ class MamaDibaRepository(
             }
 
             restored
+        }
+
+    suspend fun savePinConfig(enabled: Boolean, salt: String, hash: String): Result<Unit> =
+        runCatchingFirestore(OperationType.WRITE, "settings/pinConfig") {
+            requireAuthorizedUser()
+            val cleanSalt = if (enabled) salt.take(128) else ""
+            val cleanHash = if (enabled) hash.take(128) else ""
+            db.collection("settings").document("pinConfig").set(
+                mapOf(
+                    "settingKey" to "pinConfig",
+                    "enabled" to enabled,
+                    "salt" to cleanSalt,
+                    "hash" to cleanHash,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun saveAllowedEmails(emails: List<String>): Result<Unit> =
+        runCatchingFirestore(OperationType.WRITE, "settings/accessControl") {
+            require(isCurrentUserOwner()) { "Hanya pemilik ($AUTHORIZED_EMAIL) yang dapat mengubah daftar akses email." }
+            val cleaned = emails
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() && it != AUTHORIZED_EMAIL.lowercase() }
+                .distinct()
+                .take(20)
+            db.collection("settings").document("accessControl").set(
+                mapOf(
+                    "settingKey" to "accessControl",
+                    "allowedEmails" to cleaned,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            cacheApprovedEmails(cleaned)
+        }
+
+    suspend fun registerOrHeartbeatDevice(
+        deviceId: String,
+        fallbackLabel: String,
+        model: String,
+        androidVersion: String,
+        appVersion: String,
+    ): Result<Unit> = runCatchingFirestore(OperationType.WRITE, "devices/$deviceId") {
+        requireAuthorizedUser()
+        val ref = db.collection("devices").document(deviceId)
+        val existing = ref.get().await()
+        val safeModel = model.trim().ifBlank { "HP Android" }.take(80)
+        val safeAndroid = androidVersion.trim().ifBlank { "Android" }.take(30)
+        val safeAppVer = appVersion.trim().ifBlank { "1.0" }.take(30)
+        if (!existing.exists()) {
+            val safeLabel = fallbackLabel.trim().ifBlank { safeModel }.take(60)
+            ref.set(
+                mapOf(
+                    "deviceId" to deviceId,
+                    "label" to safeLabel,
+                    "model" to safeModel,
+                    "androidVersion" to safeAndroid,
+                    "appVersion" to safeAppVer,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        } else {
+            val currentLabel = existing.getString("label").orEmpty().trim().ifBlank { safeModel }.take(60)
+            ref.update(
+                mapOf(
+                    "label" to currentLabel,
+                    "model" to safeModel,
+                    "androidVersion" to safeAndroid,
+                    "appVersion" to safeAppVer,
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+    }
+
+    suspend fun renameDevice(deviceId: String, newLabel: String): Result<Unit> =
+        runCatchingFirestore(OperationType.UPDATE, "devices/$deviceId") {
+            requireAuthorizedUser()
+            val cleanLabel = newLabel.trim().take(60)
+            require(cleanLabel.isNotEmpty()) { "Nama perangkat tidak boleh kosong." }
+            db.collection("devices").document(deviceId).update(
+                mapOf(
+                    "label" to cleanLabel,
+                    "lastActiveAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun removeDevice(deviceId: String): Result<Unit> =
+        runCatchingFirestore(OperationType.DELETE, "devices/$deviceId") {
+            requireAuthorizedUser()
+            db.collection("devices").document(deviceId).delete().await()
+        }
+
+    // --- 1-TAP ACCESS REQUESTS (ACC / TOLAK) ---
+    suspend fun submitOrRefreshAccessRequest(
+        deviceModel: String,
+        androidVersion: String,
+        forceResubmit: Boolean = false,
+    ): Result<String> = runCatchingFirestore(OperationType.WRITE, "accessRequests") {
+        val user = auth.currentUser
+            ?: throw IllegalStateException("Silakan masuk dengan akun Google terlebih dahulu.")
+        val uid = user.uid
+        val email = user.email?.trim()?.lowercase().orEmpty()
+        require(email.isNotEmpty()) { "Email akun Google tidak ditemukan." }
+
+        val safeModel = deviceModel.trim().ifBlank { "HP Android" }.take(80)
+        val safeAndroid = androidVersion.trim().ifBlank { "Android" }.take(30)
+        val ref = db.collection("accessRequests").document(uid)
+        val existing = ref.get().await()
+
+        if (!existing.exists()) {
+            ref.set(
+                mapOf(
+                    "uid" to uid,
+                    "email" to email,
+                    "deviceModel" to safeModel,
+                    "androidVersion" to safeAndroid,
+                    "status" to "PENDING",
+                    "requestedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            "PENDING"
+        } else {
+            val currentStatus = existing.getString("status").orEmpty().ifBlank { "PENDING" }
+            if (forceResubmit || currentStatus == "PENDING") {
+                ref.update(
+                    mapOf(
+                        "deviceModel" to safeModel,
+                        "androidVersion" to safeAndroid,
+                        "status" to "PENDING",
+                        "requestedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                "PENDING"
+            } else {
+                currentStatus
+            }
+        }
+    }
+
+    fun observeMyAccessRequestStatus(uid: String): Flow<String?> =
+        db.collection("accessRequests").document(uid)
+            .snapshots()
+            .map { doc ->
+                if (doc.exists()) doc.getString("status") else null
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(null)
+            }
+
+    fun observePendingAccessRequests(): Flow<List<AccessRequest>> = flow {
+        if (!isCurrentUserOwner()) {
+            emit(emptyList())
+            return@flow
+        }
+        val uid = auth.currentUser?.uid ?: run {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            safeCollectionFlow("accessRequests", uid) { docs ->
+                docs.mapNotNull {
+                    it.toObject(AccessRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                    .filter { it.status == "PENDING" }
+                    .sortedByDescending { it.requestedAt?.toDate()?.time ?: 0L }
+            }
+        )
+    }
+
+    suspend fun approveAccessRequest(
+        request: AccessRequest,
+        currentAllowedEmails: List<String>,
+    ): Result<Unit> = runCatchingFirestore(OperationType.UPDATE, "accessRequests/${request.uid}") {
+        require(isCurrentUserOwner()) { "Hanya pemilik ($AUTHORIZED_EMAIL) yang dapat menyetujui akses." }
+        val cleanEmail = request.email.trim().lowercase()
+        val updatedEmails = (currentAllowedEmails + cleanEmail)
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it != AUTHORIZED_EMAIL.lowercase() }
+            .distinct()
+            .take(20)
+        // First add email to allowedEmails so requester passes verifyCurrentUserAccess() immediately on APPROVED
+        db.collection("settings").document("accessControl").set(
+            mapOf(
+                "settingKey" to "accessControl",
+                "allowedEmails" to updatedEmails,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        cacheApprovedEmails(updatedEmails)
+
+        db.collection("accessRequests").document(request.uid).update(
+            mapOf(
+                "status" to "APPROVED",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    suspend fun rejectAccessRequest(request: AccessRequest): Result<Unit> =
+        runCatchingFirestore(OperationType.UPDATE, "accessRequests/${request.uid}") {
+            require(isCurrentUserOwner()) { "Hanya pemilik ($AUTHORIZED_EMAIL) yang dapat menolak akses." }
+            db.collection("accessRequests").document(request.uid).update(
+                mapOf(
+                    "status" to "REJECTED",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
         }
 
     private suspend inline fun <T> runCatchingFirestore(

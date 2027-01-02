@@ -65,6 +65,33 @@ object PinLockUtil {
             .apply()
     }
 
+    /**
+     * Returns (enabled, saltBase64, hashBase64) so the salted SHA-256 hash can be synced
+     * securely to Firestore settings/pinConfig for all other phones on this account.
+     */
+    fun getCurrentPinHashPair(context: Context): Triple<Boolean, String, String> {
+        val p = prefs(context)
+        val enabled = isPinEnabled(context)
+        if (!enabled) return Triple(false, "", "")
+        return Triple(
+            true,
+            p.getString(KEY_SALT, "").orEmpty(),
+            p.getString(KEY_HASH, "").orEmpty(),
+        )
+    }
+
+    fun applySyncedPin(context: Context, enabled: Boolean, salt: String, hash: String) {
+        if (!enabled || salt.isBlank() || hash.isBlank()) {
+            disablePin(context)
+        } else {
+            prefs(context).edit()
+                .putBoolean(KEY_ENABLED, true)
+                .putString(KEY_SALT, salt)
+                .putString(KEY_HASH, hash)
+                .apply()
+        }
+    }
+
     private fun hashPin(pin: String, salt: ByteArray): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(salt)

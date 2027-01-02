@@ -8,6 +8,8 @@ import android.net.NetworkRequest
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AccessRequest
+import com.example.data.ActiveDevice
 import com.example.data.AppSettings
 import com.example.data.BusinessIdentity
 import com.example.data.BusinessRules
@@ -20,14 +22,17 @@ import com.example.data.LaundryTransaction
 import com.example.data.MamaDibaRepository
 import com.example.data.NotificationSettings
 import com.example.data.PaymentMethod
+import com.example.data.PinConfig
 import com.example.data.ReceiptSettings
 import com.example.data.TransactionDetail
 import com.example.data.friendlyErrorMessage
 import com.example.util.AppLocalPrefs
 import com.example.util.BackupStatusSnapshot
 import com.example.util.BackupStatusStore
+import com.example.util.DeviceInfoUtil
 import com.example.util.GoogleSheetsApiUtil
 import com.example.util.GoogleSheetsSyncUtil
+import com.example.util.PinLockUtil
 import com.example.util.ReceiptAndExportUtil
 import com.example.util.ReceiptMasterConfig
 import com.example.util.SheetsAuthExpiredException
@@ -92,6 +97,14 @@ class MainViewModel(
 
     private val _receiptMasterConfig = MutableStateFlow(AppLocalPrefs.getReceiptMasterConfig(context))
     val receiptMasterConfig: StateFlow<ReceiptMasterConfig> = _receiptMasterConfig.asStateFlow()
+
+    val currentDeviceId: String = DeviceInfoUtil.getDeviceId(context)
+    val isOwner: Boolean = repository.isCurrentUserOwner()
+
+    private val _pinEnabled = MutableStateFlow(PinLockUtil.isPinEnabled(context))
+    val pinEnabled: StateFlow<Boolean> = _pinEnabled.asStateFlow()
+
+    private var hasMigratedLocalPinToCloud = false
 
     // Live Google Sheets OAuth session (token kept in memory only, never persisted plaintext)
     private var sheetsAccessToken: String? = null
@@ -207,6 +220,21 @@ class MainViewModel(
     val appSettings: StateFlow<AppSettings> = repository.observeAppSettings()
         .safeState(AppSettings())
 
+    val activeDevices: StateFlow<List<ActiveDevice>> = repository.observeActiveDevices()
+        .safeState(emptyList())
+
+    val allowedEmails: StateFlow<List<String>> = repository.observeAccessControl()
+        .safeState(emptyList())
+
+    private val _pendingAccessRequests = MutableStateFlow<List<AccessRequest>>(emptyList())
+    val pendingAccessRequests: StateFlow<List<AccessRequest>> = _pendingAccessRequests.asStateFlow()
+
+    private val _activeApprovalPrompt = MutableStateFlow<AccessRequest?>(null)
+    val activeApprovalPrompt: StateFlow<AccessRequest?> = _activeApprovalPrompt.asStateFlow()
+
+    private val notifiedRequestIds = mutableSetOf<String>()
+    private val dismissedPromptIds = mutableSetOf<String>()
+
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -251,7 +279,241 @@ class MainViewModel(
 
         viewModelScope.launch {
             repository.ensureDefaultDataSeeded()
+            heartbeatCurrentDevice()
             trySilentAutoSync("init")
+        }
+
+        viewModelScope.launch {
+            repository.observePinConfig()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                }
+                .collect { remotePin: PinConfig? ->
+                    if (remotePin == null) {
+                        // Migrate existing on-device PIN to cloud once so new phones inherit it automatically
+                        if (!hasMigratedLocalPinToCloud && PinLockUtil.isPinEnabled(context)) {
+                            hasMigratedLocalPinToCloud = true
+                            val (enabled, salt, hash) = PinLockUtil.getCurrentPinHashPair(context)
+                            repository.savePinConfig(enabled, salt, hash)
+                        }
+                    } else {
+                        hasMigratedLocalPinToCloud = true
+                        PinLockUtil.applySyncedPin(context, remotePin.enabled, remotePin.salt, remotePin.hash)
+                        _pinEnabled.value = PinLockUtil.isPinEnabled(context)
+                    }
+                }
+        }
+
+        if (isOwner) {
+            viewModelScope.launch {
+                repository.observePendingAccessRequests()
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                    }
+                    .collect { requests ->
+                        _pendingAccessRequests.value = requests
+                        val activeUids = requests.map { it.uid }.toSet()
+                        dismissedPromptIds.retainAll(activeUids)
+                        notifiedRequestIds.retainAll(activeUids)
+
+                        var hasNew = false
+                        requests.forEach { req ->
+                            if (notifiedRequestIds.add(req.uid)) {
+                                hasNew = true
+                                ReceiptAndExportUtil.showCashierNotification(
+                                    context,
+                                    ("access_req_${req.uid}").hashCode(),
+                                    "Permintaan Login Baru",
+                                    "${req.email} (${req.deviceModel}) meminta izin masuk. Buka aplikasi untuk ACC atau Tolak."
+                                )
+                            }
+                        }
+                        if (hasNew) {
+                            SoundEffectUtil.playSettingsSaved(context)
+                        }
+                        _activeApprovalPrompt.value = requests.firstOrNull { it.uid !in dismissedPromptIds }
+                    }
+            }
+        }
+    }
+
+    fun heartbeatCurrentDevice() {
+        viewModelScope.launch {
+            repository.registerOrHeartbeatDevice(
+                deviceId = currentDeviceId,
+                fallbackLabel = DeviceInfoUtil.getDefaultLabel(context),
+                model = DeviceInfoUtil.getDeviceModel(),
+                androidVersion = DeviceInfoUtil.getAndroidVersion(),
+                appVersion = DeviceInfoUtil.getAppVersion(),
+            )
+        }
+    }
+
+    fun renameActiveDevice(deviceId: String, newLabel: String) {
+        val clean = newLabel.trim()
+        if (clean.isEmpty()) {
+            _snackbarMessage.tryEmit("Nama perangkat tidak boleh kosong.")
+            return
+        }
+        viewModelScope.launch {
+            _isSaving.value = true
+            if (deviceId == currentDeviceId) {
+                DeviceInfoUtil.saveLocalLabel(context, clean)
+            }
+            repository.renameDevice(deviceId, clean)
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Nama perangkat disimpan: $clean")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal mengubah nama perangkat.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun removeActiveDevice(device: ActiveDevice) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.removeDevice(device.deviceId)
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Perangkat ${device.label} dihapus dari daftar.")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal menghapus perangkat.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun addAllowedEmail(rawEmail: String) {
+        val clean = rawEmail.trim().lowercase()
+        if (clean.isEmpty() || !clean.contains("@") || !clean.contains(".") || clean.contains(" ")) {
+            _snackbarMessage.tryEmit("Format email belum valid (contoh: nama@gmail.com).")
+            return
+        }
+        if (clean == com.example.data.AUTHORIZED_EMAIL.lowercase()) {
+            _snackbarMessage.tryEmit("Email pemilik sudah otomatis diizinkan.")
+            return
+        }
+        val current = allowedEmails.value
+        if (clean in current) {
+            _snackbarMessage.tryEmit("Email $clean sudah ada di daftar.")
+            return
+        }
+        if (current.size >= 20) {
+            _snackbarMessage.tryEmit("Maksimal 20 email tambahan yang bisa diizinkan.")
+            return
+        }
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.saveAllowedEmails(current + clean)
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Email $clean diizinkan masuk ke kasir!")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal menyimpan email yang diizinkan.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun removeAllowedEmail(email: String) {
+        val target = email.trim().lowercase()
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.saveAllowedEmails(allowedEmails.value.filterNot { it.equals(target, ignoreCase = true) })
+                .onSuccess {
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Akses email $target dicabut.")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal menghapus email.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun dismissApprovalPrompt() {
+        _activeApprovalPrompt.value?.let { req ->
+            dismissedPromptIds.add(req.uid)
+        }
+        _activeApprovalPrompt.value = _pendingAccessRequests.value.firstOrNull { it.uid !in dismissedPromptIds }
+    }
+
+    fun approveAccessRequest(request: AccessRequest) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.approveAccessRequest(request, allowedEmails.value)
+                .onSuccess {
+                    dismissedPromptIds.remove(request.uid)
+                    notifiedRequestIds.remove(request.uid)
+                    SoundEffectUtil.playOrderCompleted(context)
+                    _snackbarMessage.tryEmit("ACC berhasil! ${request.email} sekarang boleh masuk.")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal menyetujui izin akses.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun rejectAccessRequest(request: AccessRequest) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            repository.rejectAccessRequest(request)
+                .onSuccess {
+                    dismissedPromptIds.remove(request.uid)
+                    notifiedRequestIds.remove(request.uid)
+                    SoundEffectUtil.playSettingsSaved(context)
+                    _snackbarMessage.tryEmit("Permintaan dari ${request.email} ditolak.")
+                }
+                .onFailure {
+                    _uiError.value = friendlyErrorMessage(it, "Gagal menolak permintaan akses.")
+                }
+            _isSaving.value = false
+        }
+    }
+
+    fun saveAndSyncPin(newPin: String) {
+        if (!PinLockUtil.savePin(context, newPin)) {
+            _snackbarMessage.tryEmit("Format PIN harus 4 angka.")
+            return
+        }
+        _pinEnabled.value = true
+        SoundEffectUtil.playSettingsSaved(context)
+        val (_, salt, hash) = PinLockUtil.getCurrentPinHashPair(context)
+        viewModelScope.launch {
+            repository.savePinConfig(enabled = true, salt = salt, hash = hash)
+                .onSuccess {
+                    _snackbarMessage.tryEmit("PIN kasir tersimpan & otomatis tersinkron ke semua HP!")
+                }
+                .onFailure {
+                    _snackbarMessage.tryEmit("PIN aktif di HP ini (sinkron cloud tertunda sampai online).")
+                }
+        }
+    }
+
+    fun disableAndSyncPin() {
+        PinLockUtil.disablePin(context)
+        _pinEnabled.value = false
+        SoundEffectUtil.playSettingsSaved(context)
+        viewModelScope.launch {
+            repository.savePinConfig(enabled = false, salt = "", hash = "")
+                .onSuccess {
+                    _snackbarMessage.tryEmit("Kunci PIN dinonaktifkan di semua HP.")
+                }
+                .onFailure {
+                    _snackbarMessage.tryEmit("Kunci PIN dinonaktifkan di HP ini.")
+                }
         }
     }
 
@@ -261,6 +523,7 @@ class MainViewModel(
         if (_backupStatus.value.dailyDriveBackupEnabled) {
             BackupStatusStore.scheduleDaily02WibAlarm(context)
         }
+        heartbeatCurrentDevice()
         trySilentAutoSync("resume")
     }
 

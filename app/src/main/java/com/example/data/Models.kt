@@ -221,6 +221,48 @@ data class AppSettings(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class PinConfig(
+    val settingKey: String = "pinConfig",
+    val enabled: Boolean = false,
+    val salt: String = "",
+    val hash: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AccessControlConfig(
+    val settingKey: String = "accessControl",
+    val allowedEmails: List<String> = emptyList(),
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ActiveDevice(
+    val deviceId: String = "",
+    val label: String = "",
+    val model: String = "",
+    val androidVersion: String = "",
+    val appVersion: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val lastActiveAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AccessRequest(
+    val uid: String = "",
+    val email: String = "",
+    val deviceModel: String = "",
+    val androidVersion: String = "",
+    val status: String = "PENDING",
+    @ServerTimestamp val requestedAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 data class CartLineItem(
     val localId: String,
     val service: LaundryService,

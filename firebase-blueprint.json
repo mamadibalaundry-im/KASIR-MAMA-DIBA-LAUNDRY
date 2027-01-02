@@ -110,6 +110,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["dateKey", "lastSequence", "updatedAt"]
+    },
+    "ActiveDevice": {
+      "title": "ActiveDevice",
+      "description": "Perangkat kasir yang terdaftar menggunakan akun Mama Diba Laundry",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "label": { "type": "string" },
+        "model": { "type": "string" },
+        "androidVersion": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastActiveAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceId", "label", "model", "androidVersion", "appVersion", "createdAt", "lastActiveAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Permintaan izin masuk dari HP baru atau email keluarga/kasir untuk di-ACC pemilik",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "androidVersion": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "requestedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "deviceModel", "androidVersion", "status", "requestedAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -135,11 +165,19 @@
     },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/SettingDocument" },
-      "description": "Konfigurasi identitas, nota, notifikasi, font, dan aplikasi"
+      "description": "Konfigurasi identitas, nota, notifikasi, font, PIN (hash), izin email, dan aplikasi"
     },
     "/counters/{dateKey}": {
       "schema": { "$ref": "#/entities/OrderCounter" },
       "description": "Counter nomor urut harian atomik MDL-YYMMDD-XXX"
+    },
+    "/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/ActiveDevice" },
+      "description": "Daftar perangkat aktif yang tersinkronisasi real-time"
+    },
+    "/accessRequests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Antrian verifikasi login satu ketuk (ACC / Tolak) oleh pemilik"
     }
   }
 }

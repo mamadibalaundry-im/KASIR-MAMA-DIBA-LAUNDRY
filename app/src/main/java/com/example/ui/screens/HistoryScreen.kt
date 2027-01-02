@@ -450,6 +450,7 @@ fun HistoryScreen(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = PureWhite,
+                        contentColor = HistNavy,
                         border = BorderStroke(1.dp, HistBorder),
                         modifier = Modifier
                             .fillMaxWidth()

@@ -82,7 +82,16 @@ jobs:
             echo "- SHA-1 terdaftar di google-services.json: \`40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D\`"
             if [ "$SHA1" != "40:D1:74:BF:44:72:28:0B:21:34:DD:54:E1:04:10:9F:22:33:37:0D" ]; then
               echo ""
-              echo "> **PERHATIAN:** SHA-1 tidak cocok! Tambahkan SHA-1 di atas ke Firebase Project Settings -> Your Android App agar Login Google berfungsi."
+              if [ "$KEYSTORE_SOURCE" = "generated-fallback" ]; then
+                echo "> **PERHATIAN (SOLUSI PERMANEN):** GitHub belum punya \`DEBUG_KEYSTORE_BASE64\`, sehingga SHA-1 berubah acak setiap build."
+                echo "> Salin isi file \`debug.keystore.base64\` dari AI Studio ke GitHub Repo → **Settings → Secrets and variables → Actions → New repository secret** dengan nama \`DEBUG_KEYSTORE_BASE64\`, lalu jalankan ulang build."
+                echo "> (Jika ingin langsung pakai APK ini saja tanpa rebuild, tambahkan SHA-1 di atas ke Firebase Project Settings → Your Android App.)"
+              else
+                echo "> **PERHATIAN:** SHA-1 tidak cocok! Pastikan Secret \`DEBUG_KEYSTORE_BASE64\` berisi isi file \`debug.keystore.base64\` dari AI Studio, atau tambahkan SHA-1 di atas ke Firebase Project Settings → Your Android App."
+              fi
+            else
+              echo ""
+              echo "> **OK:** SHA-1 sudah cocok dengan Firebase! Login Google siap dipakai."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
